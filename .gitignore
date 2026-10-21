@@ -64,7 +64,7 @@ mlruns/
 member2-person-tracking/Dataset/**
 member2-person-tracking/runs/**
 
-# Local datasets. Folder placeholders stay in git.
+# Local datasets. Folder placeholders stay in git
 data/raw/**
 !data/raw/.gitkeep
 data/processed/**
@@ -73,14 +73,32 @@ data/samples/**
 !data/samples/.gitkeep
 data/sample
 
-# Generated module outputs. Folder placeholders stay in git.
+# Component 1 local datasets — keep large datasets out of Git
+data/SKU110K_fixed/**
+!data/SKU110K_fixed/.gitkeep
+data/SKU110K_yolo/**
+!data/SKU110K_yolo/.gitkeep
+data/retail_shelves/**
+!data/retail_shelves/.gitkeep
+
+# Generated module outputs. Folder placeholders stay in git
 **/outputs/**
 !**/outputs/.gitkeep
 
-# Dissertation artefacts. Folder placeholders and results/README.md stay in git.
+# Component 1 training artefacts
+member1-object-detection/runs/**
+!member1-object-detection/runs/.gitkeep
+runs/**
+!runs/.gitkeep
+
+# Dissertation artefacts. Folder placeholders and results/README.md stay in git
 results/screenshots/**
 !results/screenshots/.gitkeep
 results/videos/**
 !results/videos/.gitkeep
 results/reports/**
 !results/reports/.gitkeep
+
+# Frontend dependencies and build files
+**/node_modules/
+**/dist/
