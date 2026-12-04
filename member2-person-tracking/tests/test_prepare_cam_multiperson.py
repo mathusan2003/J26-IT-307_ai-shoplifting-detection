@@ -37,6 +37,21 @@ class PrepareCamMultipersonTests(unittest.TestCase):
             image_files = list((output / "images").rglob("*.jpg"))
             self.assertEqual(len(image_files), 5)
 
+    def test_existing_output_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "cam multi-person"
+            output = root / "yolo_cam_multiperson"
+            source.mkdir()
+            output.mkdir()
+            marker = output / "keep.txt"
+            marker.write_text("existing output", encoding="utf-8")
+
+            with self.assertRaises(FileExistsError):
+                prepare(source, output)
+
+            self.assertEqual(marker.read_text(encoding="utf-8"), "existing output")
+
 
 if __name__ == "__main__":
     unittest.main()

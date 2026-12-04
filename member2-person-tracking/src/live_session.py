@@ -63,6 +63,15 @@ def is_webcam_source(path: Path | str | None) -> bool:
     return name in {WEBCAM_SOURCE_ID, "camera", "live", "live webcam"}
 
 
+def preserve_track_ids(previous: Path | str | None, current: Path | str | None) -> bool:
+    """Keep parked IDs across CCTV clips only — never mix a file with the laptop camera."""
+    if previous is None or current is None or previous == current:
+        return False
+    if is_webcam_source(previous) or is_webcam_source(current):
+        return False
+    return True
+
+
 def webcam_catalogue_row() -> dict[str, str]:
     return {
         "id": WEBCAM_SOURCE_ID,
@@ -213,19 +222,37 @@ class LiveSession:
 
     def _open_capture(self):
         if self._is_webcam():
-            capture = self.cv2.VideoCapture(WEBCAM_INDEX, self.cv2.CAP_DSHOW)
+            return self._open_webcam()
+        return self.cv2.VideoCapture(str(self.source))
+
+    def _open_webcam(self):
+        """Open the first camera that actually returns a frame. Do not force 1280x720."""
+        attempts: list[tuple[int, int | None]] = []
+        if hasattr(self.cv2, "CAP_DSHOW"):
+            attempts.extend(((0, self.cv2.CAP_DSHOW), (1, self.cv2.CAP_DSHOW)))
+        attempts.extend(((0, None), (1, None)))
+        for index, backend in attempts:
+            capture = self.cv2.VideoCapture(index) if backend is None else self.cv2.VideoCapture(index, backend)
             if not capture.isOpened():
                 capture.release()
-                capture = self.cv2.VideoCapture(WEBCAM_INDEX)
-            return capture
-        return self.cv2.VideoCapture(str(self.source))
+                continue
+            capture.set(self.cv2.CAP_PROP_BUFFERSIZE, 1)
+            ok, frame = False, None
+            for _ in range(8):
+                ok, frame = capture.read()
+                if ok and frame is not None and getattr(frame, "size", 0) > 0:
+                    return capture
+                time.sleep(0.04)
+            capture.release()
+            time.sleep(0.15)
+        return self.cv2.VideoCapture()
 
     def open_source(self, path: Path | str) -> None:
         source = self.resolve_source(path)
         with self._lock:
-            switching = self.source is not None and self.source != source
+            keep_ids = preserve_track_ids(self.source, source)
             parked, next_id = [], 1
-            if switching:
+            if keep_ids:
                 parked = list(self.tracker._parked)
                 next_id = self.tracker._next_id
                 self.camera_id += 1
@@ -234,26 +261,70 @@ class LiveSession:
             if self._detector_live_mode is not None and self._detector_live_mode != self._is_webcam():
                 self.detector = None
             self._reset_runtime()
-            if switching:
+            if keep_ids:
                 self.tracker._parked = parked
                 self.tracker._next_id = next_id
                 self.tracker.camera_id = self.camera_id
                 self.switch_frames = 40
                 self.alerts = ["[Camera Switch]"]
+            else:
+                self.alerts = []
+                self.switch_frames = 0
             self._grab_preview()
         self._ensure_thread()
 
+    def _paint_status_frame(self, message: str) -> None:
+        import numpy as np
+
+        canvas = np.zeros((720, 1280, 3), dtype=np.uint8)
+        canvas[:] = (24, 22, 18)
+        lines = [message[i:i + 52] for i in range(0, len(message), 52)] or [message]
+        y = 340
+        for line in lines[:6]:
+            self.cv2.putText(canvas, line, (48, y), self.cv2.FONT_HERSHEY_SIMPLEX, 0.75, (220, 220, 220), 2)
+            y += 36
+        ok_jpg, encoded = self.cv2.imencode(".jpg", canvas, [int(self.cv2.IMWRITE_JPEG_QUALITY), 70])
+        if ok_jpg:
+            jpeg = encoded.tobytes()
+            self.jpeg = jpeg
+            self.behaviour_jpeg = jpeg
+            self.objects_jpeg = jpeg
+            self._last_frame = canvas
+
+    def _webcam_fallback_clip(self) -> Path | None:
+        videos = discover_videos()
+        return videos[0] if videos else None
+
+    def _note_webcam_unavailable(self) -> None:
+        self.source_error = (
+            "No laptop camera is available. Turn the camera on in Windows Settings "
+            "(Privacy > Camera > desktop apps) or pick a video clip from the list."
+        )
+        self._paint_status_frame(self.source_error)
+        empty = self._empty_state()
+        empty["source"] = WEBCAM_SOURCE_ID
+        empty["source_error"] = self.source_error
+        empty["camera"] = "Live webcam"
+        empty["status"] = "paused"
+        empty["scenario"] = {
+            "group": "live",
+            "description": "Laptop camera through the shared Member 2 live session",
+        }
+        self._last_state = empty
+        self.paused = True
+
     def _grab_preview(self) -> None:
         if self.source is None:
+            return
+        if self._is_webcam():
+            # Do not open-then-release the device here: Windows DirectShow keeps an exclusive lock
+            # and the live loop would then fail. The loop thread owns the camera.
+            self._paint_status_frame("Opening laptop camera…")
             return
         capture = self._open_capture()
         ok, frame = capture.read()
         capture.release()
         if not ok or frame is None:
-            if self._is_webcam():
-                self.source_error = (
-                    "Could not open the webcam. Close other apps using the camera, then click Resume."
-                )
             return
         self.source_error = None
         self._last_frame = frame
@@ -408,16 +479,24 @@ class LiveSession:
             if capture is None or opened_for != self._run_id:
                 if capture is not None:
                     capture.release()
+                loop_run = self._run_id
                 capture = self._open_capture()
-                opened_for = self._run_id
+                opened_for = loop_run
                 trails = defaultdict(lambda: deque(maxlen=48))
                 if not capture.isOpened():
+                    fallback = None
                     if self._is_webcam():
-                        self.source_error = (
-                            "Could not open the webcam. Close other apps using the camera, then click Resume."
-                        )
-                    time.sleep(0.5)
+                        with self._lock:
+                            if loop_run == self._run_id:
+                                fallback = self._webcam_fallback_clip()
+                                if fallback is None:
+                                    self._note_webcam_unavailable()
+                    else:
+                        time.sleep(0.5)
                     capture = None
+                    if fallback is not None:
+                        self.open_source(fallback)
+                        self.paused = False
                     continue
                 self.source_error = None
                 native_fps = capture.get(self.cv2.CAP_PROP_FPS) or 0.0
@@ -460,6 +539,7 @@ class LiveSession:
                                 self.source_error = None
                 time.sleep(0.04)
                 continue
+            loop_run = self._run_id
             try:
                 if self.detector is None:
                     self._stamp_jpeg("Loading person detector… first start can take a minute on CPU")
@@ -541,6 +621,8 @@ class LiveSession:
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 instant_fps = 1000.0 / max(elapsed_ms, 1.0)
                 with self._lock:
+                    if loop_run != self._run_id:
+                        continue
                     if ok_jpg:
                         self.jpeg = encoded.tobytes()
                     self.latency_ms = elapsed_ms

@@ -5,6 +5,10 @@ import argparse
 import json
 from pathlib import Path
 
+from ultralytics_settings import configure_ultralytics_settings
+
+configure_ultralytics_settings()
+
 from src.pipeline import DEFAULT_CONFIG, load_tracker_settings, make_tracker, read_json, track_detection_sequence
 
 

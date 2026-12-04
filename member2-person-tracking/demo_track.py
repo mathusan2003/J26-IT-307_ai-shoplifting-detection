@@ -5,6 +5,10 @@ import argparse
 import json
 from pathlib import Path
 
+from ultralytics_settings import configure_ultralytics_settings
+
+configure_ultralytics_settings()
+
 from src.pipeline import (
     DEFAULT_CONFIG,
     load_tracker_settings,
@@ -43,6 +47,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--conf", type=float, default=0.2, help="Detector confidence threshold for crowded tracking")
     parser.add_argument("--iou", type=float, default=0.5, help="NMS IoU threshold for tracking")
     parser.add_argument("--tracker", default="bytetrack.yaml", help="Ultralytics tracker configuration")
+    parser.add_argument("--device", default=None, help="Inference device, for example cpu or 0")
     parser.add_argument("--show", action="store_true", help="Display the tracking window while processing")
     return parser.parse_args()
 
@@ -85,6 +90,7 @@ def _tracks_from_ultralytics(
     confidence: float,
     iou_threshold: float,
     show: bool,
+    device: str | None,
 ) -> list[dict]:
     """Run persistent Ultralytics ByteTrack and convert results to our contract."""
     from src.visualize import require_opencv
@@ -114,6 +120,7 @@ def _tracks_from_ultralytics(
                 conf=confidence,
                 iou=iou_threshold,
                 classes=[0],
+                device=device,
                 verbose=False,
             )
             prediction = predictions[0]
@@ -172,6 +179,7 @@ def main() -> None:
             args.conf,
             args.iou,
             args.show,
+            args.device,
         )
     elif args.detections is None:
         sequence, detailed = _tracks_from_detector(args.video, frame_id_start, tracker, args.weights)
