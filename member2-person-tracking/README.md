@@ -28,8 +28,8 @@ python demo_track.py --detections tests/fixtures/sample_detections.json --video 
 python -m unittest discover -s tests -v
 python prepare_person_dataset.py
 python train_detector.py
-python demo_track.py --video Dataset/videos/not_shoplifting1.mp4 --weights models/yolov8n-person-track.pt --ultralytics-track --no-zones --output-video outputs/not_shoplifting1_tracked.mp4 --output-json outputs/not_shoplifting1_tracking.json
-python main.py --video Dataset/videos/not_shoplifting1.mp4 --weights models/yolov8n-person-track.pt --output outputs/not_shoplifting1_tracking.json --output-video outputs/not_shoplifting1_tracked.mp4
+python demo_track.py --video Dataset/videos/not_shoplifting1.mp4 --weights models/yolov8n.pt --ultralytics-track --no-zones --output-video outputs/not_shoplifting1_tracked.mp4 --output-json outputs/not_shoplifting1_tracking.json
+python main.py --video Dataset/videos/not_shoplifting1.mp4 --weights models/yolov8n.pt --output outputs/not_shoplifting1_tracking.json --output-video outputs/not_shoplifting1_tracked.mp4
 ```
 
 ## Dataset cleaning and pretrained baseline
@@ -211,18 +211,73 @@ A contract-shaped detection sample lives at `tests/fixtures/sample_detections.js
 
 ## Evaluation
 
-Create a locally labelled ground-truth JSON sequence using the same frame and
-track structure as the tracking output, but with the real `person_id` values.
-Then run:
+The live dashboard reports tracker diagnostics only. It does not calculate
+MOTA, MOTP, IDF1, or ID switches without human-verified tracking ground truth.
+The offline evaluator accepts one camera/sequence at a time and requires a
+fully reviewed sequence assigned to the test split.
 
-```powershell
-.\.venv\Scripts\python.exe evaluate.py outputs/tracking_log.json path/to/ground_truth.json
+### Prepare and verify tracking annotations
+
+Create a frame manifest for one source video, preserving its camera and
+sequence identity:
+
+```json
+{
+  "frames": [
+    {"frame_id": 0, "image": "frames/video-01/000000.jpg"},
+    {"frame_id": 1, "image": "frames/video-01/000001.jpg"}
+  ]
+}
 ```
 
-The resulting `outputs/evaluation_metrics.json` reports `id_switches`,
-`idf1`, `mota`, false positives/negatives, and occlusion recovery for a
-15-frame-or-longer missed-detection interval. The `measure_fps` helper in
-`src/evaluation.py` measures detector/tracker FPS after warm-up frames.
+Create an unreviewed template; it contains no candidate labels and never
+promotes AI-generated boxes:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\tracking_ground_truth.py template `
+  path\to\frame_manifest.json outputs\ground_truth\video-01.json `
+  --camera-id camera-01 --sequence-id video-01
+```
+
+Manually annotate each frame with `tracks` containing a persistent
+`person_id`, absolute-pixel `bbox` (`[x1, y1, x2, y2]`), `review_status`,
+`reviewer`, and timezone-aware ISO 8601 `reviewed_at`. Frames also require a
+review status, reviewer, and timestamp, including verified empty frames.
+Statuses are `UNREVIEWED`, `VERIFIED`, `CORRECTED`, or `REJECTED`; only
+`VERIFIED`/`CORRECTED` annotations from a completely reviewed sequence are
+eligible for evaluation. Keep frames from one video together and use
+CVAT/Label Studio or another visual annotator to create the boxes and track
+IDs before recording the human decisions in this schema.
+
+Create one sequence manifest from all sequence annotation files and assign
+whole camera/sequence groups, never individual frames:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\tracking_ground_truth.py split `
+  path\to\sequences.json --output outputs\ground_truth\split_manifest.json --seed 42
+.\.venv\Scripts\python.exe scripts\tracking_ground_truth.py validate `
+  outputs\ground_truth\video-01.json --for-evaluation
+.\.venv\Scripts\python.exe scripts\tracking_ground_truth.py report `
+  --sequences outputs\ground_truth\video-01.json
+```
+
+The split command produces an immutable assignment manifest; it does not move
+or overwrite source files. Pass that manifest to evaluation. If predictions
+are the current frame-list format, provide their camera and sequence IDs:
+
+```powershell
+.\.venv\Scripts\python.exe evaluate.py outputs\tracking_log.json `
+  outputs\ground_truth\video-01.json `
+  --camera-id camera-01 --sequence-id video-01 `
+  --split-manifest outputs\ground_truth\split_manifest.json
+```
+
+An unavailable or invalid ground truth produces `status: unavailable` and
+`metrics: null`, not zero-valued scores. With valid test annotations, the
+report includes MOTA, MOTP (mean matched IoU), IDF1, ID precision/recall, ID
+switches, false positives/negatives, and occlusion recovery. HOTA is explicitly
+reported as unavailable because this evaluator does not implement it. The
+`measure_fps` helper measures processing FPS separately after warm-up.
 
 For direct frame detection, install `ultralytics` in the team's agreed
 environment and place `yolov8n.pt` under `models/` (model weights are ignored
@@ -250,40 +305,58 @@ sequence-grouped preparation process before fine-tuning. Zip and train from
 Use [ANNOTATION_REVIEW.md](ANNOTATION_REVIEW.md) and
 `scripts/annotation_review_server.py` to review the existing sample visually.
 The source and candidate labels remain unchanged; decisions and corrected
-label copies are stored separately. The sample is not a ground-truth
-certification.
+label copies are stored separately. Its 156 bulk-approved samples were not
+individually visually confirmed; the 64 corrected image records lack reviewer
+attribution and do not contain persistent tracking IDs. None is automatically
+tracking ground truth. Run `tracking_ground_truth.py report` to view the
+current verified-annotation and evaluation-readiness counts.
 
 ```powershell
 python prepare_cam_multiperson.py
 tar -a -cf yolo_cam_multiperson.zip -C Dataset yolo_cam_multiperson
 ```
 
-`src/detector.py` loads that checkpoint first, then
-`models/yolov8n-person-track.pt`, then `models/yolov8n.pt`. Inference still
-passes `classes=[0]`.
+`src/detector.py` preserves its existing default and search order:
+`models/yolov8n-person-track.pt`, `models/yolov8n-cam-multiperson.pt`, then
+`models/yolov8n.pt`. It now reads class names from the loaded checkpoint and
+refuses inference unless exactly one class is named `person`; it does not
+silently assume that class 0 is a person. The mismatched default is not
+automatically replaced.
+
+### Checkpoint class and provenance audit
+
+Checkpoint metadata, recorded training arguments, dataset YAMLs, and sample
+predictions were inspected. The dataset YAMLs declare `person`, but several
+weights record `item`; that conflict makes them unsafe for the person adapter
+until their metadata/provenance is resolved. No weights were modified.
+
+| Checkpoint | Recorded class mapping | Provenance and disposition |
+| --- | --- | --- |
+| `models/yolov8n-person-track.pt` and identical backup | `0: item` | Training args point to `configs/data.yaml` (`person`), 3 epochs. Metadata conflict; now rejected by the adapter. |
+| `models/yolov8n-cam-multiperson.pt` | `0: item` | Training args point to `Dataset/yolo_cam_multiperson/dataset.yaml` (`person`), 20 epochs. Metadata conflict; now rejected. |
+| `runs/detect/person_bytetrack/weights/best.pt` | `0: item` | Same person-labelled dataset YAML; metadata conflict; now rejected. |
+| `models/yolov8n_finetuned.pt` and identical backup | `0: person` | Args point to `training_dataset/data.yaml`; it uses the same `images` directory for train and validation and records 1 epoch. Class mapping is consistent, but this is not an independent validation checkpoint. |
+| Pseudo-training `best.pt` / `last.pt` | `0: person` | Trained from the AI-generated experimental dataset; not ground-truth validated. |
+| `models/yolov8n.pt` | COCO `0: person` | Consistent pretrained COCO metadata and sample predictions. Selected only as the explicit, known-class baseline; not a project-trained or benchmark-validated detector. |
+
+On two manually inspected review images, the COCO checkpoint returned
+person-labelled boxes; the fine-tuned and pseudo-trained checkpoints missed
+visibly present people in at least one sample. The two conflicting checkpoints
+also returned boxes over people while labelling them `item`. These spot checks
+are qualitative only and do not establish precision, recall, or accuracy.
 
 ### Benchmark
 
-`models/yolov8n-cam-multiperson.pt` is not in the folder yet, so this table
-does not contain MOTA, IDF1, IDSW, or occlusion recovery for that checkpoint.
-`evaluate.py` needs a labelled tracking JSON in the contract shape, and no
-ground-truth file is in the repository. The speed row is `measure_fps` on the
-fallback checkpoint the priority list selected, after 10 warm-up frames.
+No manually verified tracking test sequence is currently available, so no
+ground-truth MOTA, MOTP, IDF1, ID precision/recall, or ID-switch benchmark is
+reported. Existing tracker counters and pseudo-label reports are not
+substitutes. FPS results from earlier runs are not directly comparable because
+the models, pipelines, and test conditions differ.
 
-| Checkpoint | Hardware | Input | FPS | MOTA | IDF1 | IDSW | Occlusion recovery |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `models/yolov8n-cam-multiperson.pt` | Not trained yet | — | — | — | — | — | — |
-| `models/yolov8n-person-track.pt` | Intel Core i5-13420H, CPU | 544×544, `Dataset/videos/not_shoplifting1.mp4`, 135 timed frames | 38.38 | — | — | — | — |
-
-Detector confidence `0.1`, person class only. Tracker settings from
-`configs/tracker_config.yaml`: high `0.50`, low `0.10`, match IoU `0.30`,
-max missed frames `30`. The 25 FPS target was met on this clip with the
-fallback checkpoint. A contract check of the 145-frame tracking JSON from
-that clip found only integer `frame_id`, `person_id`, `bbox`, and `center`
-(person ids 1–4). Fill the first row after the Colab checkpoint and a
-labelled ground-truth sequence are both available:
+When a verified test sequence is available, compare models on the same video,
+camera, resolution, thresholds, tracker settings, warmup, and hardware:
 
 ```powershell
-python demo_track.py --video Dataset/videos/not_shoplifting1.mp4 --weights models/yolov8n-cam-multiperson.pt --no-zones --output-video outputs/cam_multiperson_sanity.mp4 --output-json outputs/cam_multiperson_sanity.json
-python evaluate.py outputs/cam_multiperson_sanity.json path/to/ground_truth.json
+python demo_track.py --video Dataset/videos/not_shoplifting1.mp4 --weights models/yolov8n.pt --no-zones --output-video outputs/coco_baseline.mp4 --output-json outputs/coco_baseline.json
+python evaluate.py outputs/coco_baseline.json outputs/ground_truth/video-01.json --camera-id camera-01 --sequence-id video-01 --split-manifest outputs/ground_truth/split_manifest.json
 ```

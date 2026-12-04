@@ -19,7 +19,7 @@ from .behaviour_bridge import (
 )
 from .object_bridge import DashboardObjects, empty_object_state, log_m3_objects, member3_object_rows
 from .detector import ACTIVE_WEIGHTS, PersonDetector, resolve_weights
-from .live_eval import LiveEval
+from .live_eval import LiveTrackingDiagnostics
 from .pipeline import DEFAULT_CONFIG, load_tracker_settings, make_tracker
 from .scenario_catalog import SKIP_TOKENS, catalogue_videos, classify_video
 from .tracking_outcomes import TrackingOutcomes, format_timestamp, is_shelf_zone
@@ -134,7 +134,7 @@ class LiveSession:
         self._thread: threading.Thread | None = None
         self._run_id = 0
         self.camera_id = 1
-        self.eval = LiveEval()
+        self.diagnostics = LiveTrackingDiagnostics()
         self.alerts: list[str] = []
         self.switch_frames = 0
         self.behaviour = DashboardBehaviour()
@@ -176,11 +176,7 @@ class LiveSession:
             "status": "paused",
             "alerts": [],
             "scenario": None,
-            "eval": {
-                "mota": 0.0, "motp": 0.0, "idf1": 0.0, "idsw": 0,
-                "restores": 0, "handovers": 0, "frames": 0,
-                "reference": "live session (detections as reference, not MOT17 GT)",
-            },
+            "tracking_diagnostics": self.diagnostics.snapshot(),
             "value": {
                 "people_now": 0,
                 "persistent_ids": [],
@@ -355,11 +351,11 @@ class LiveSession:
         self.detect_fps = None
         self._clock_origin = time.perf_counter()
         self.behaviour.reset()
+        self.diagnostics = LiveTrackingDiagnostics()
         self._last_state = self._empty_state()
         self._last_state["source"] = self._source_name()
         self._last_state["source_error"] = self.source_error
         self._last_state["weights"] = str(self.weights)
-        self.eval = LiveEval()
         self.tracker.camera_id = self.camera_id
 
     def _ensure_detector(self) -> PersonDetector:
@@ -418,7 +414,7 @@ class LiveSession:
             payload["events"] = list(self.events)
             payload["source"] = self._source_name()
             payload["source_error"] = self.source_error
-            payload["eval"] = self.eval.snapshot()
+            payload["tracking_diagnostics"] = self.diagnostics.snapshot()
             payload["alerts"] = list(self.alerts)
             if self._is_webcam():
                 payload["camera"] = "Live webcam"
@@ -599,15 +595,19 @@ class LiveSession:
                 self.cv2.putText(canvas, fps_text, (16, 100), self.cv2.FONT_HERSHEY_SIMPLEX, 0.7, (40, 180, 255), 2)
                 matched = sum(1 for track in records if track["status"] == "active")
                 lost_n = sum(1 for track in records if track["status"] == "temporarily_lost")
-                mean_iou = (sum(self.tracker.match_ious) / len(self.tracker.match_ious)) if self.tracker.match_ious else 0.0
-                self.eval.observe(
+                mean_association_ciou = (
+                    sum(self.tracker.match_ious) / len(self.tracker.match_ious)
+                    if self.tracker.match_ious
+                    else 0.0
+                )
+                self.diagnostics.observe(
                     detections=len(detections),
                     matched=matched,
                     lost=lost_n,
                     new_ids=len(self.tracker.new_ids),
                     restores=len(self.tracker.restored_ids),
                     handovers=len(self.tracker.handover_ids),
-                    mean_iou=mean_iou,
+                    mean_association_ciou=mean_association_ciou,
                 )
                 elapsed_s = (
                     time.perf_counter() - self._clock_origin
@@ -891,7 +891,7 @@ class LiveSession:
             "camera": camera,
             "scenario": {"group": group, "description": description},
             "alerts": list(self.alerts),
-            "eval": self.eval.snapshot(),
+            "tracking_diagnostics": self.diagnostics.snapshot(),
             "source": self._source_name(),
             "source_error": self.source_error,
             "weights": str(self._detector_weights or self.weights),

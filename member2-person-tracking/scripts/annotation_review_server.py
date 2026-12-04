@@ -7,8 +7,10 @@ import json
 import mimetypes
 import os
 import re
+import sys
 import tempfile
 from collections import Counter
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import RLock
@@ -16,7 +18,12 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from src.ground_truth import review_package_summary, sequence_progress_summary
+
 DEFAULT_PACKAGE = ROOT / "annotation_reviews" / "cam-review-seed42"
+DEFAULT_SEQUENCE_ROOT = ROOT / "annotation_reviews" / "sequences"
 REVIEW_STATUSES = {"APPROVED", "CORRECTED", "REJECTED", "NEEDS_REVIEW"}
 REVIEW_ID_PATTERN = re.compile(r"^review_\d{4}$")
 HIGH_CONFIDENCE_THRESHOLD = 0.5
@@ -31,6 +38,34 @@ MANIFEST_FIELDS = (
     "reviewer",
     "notes",
 )
+
+
+def _decision_has_reviewer(decision: object) -> bool:
+    if not isinstance(decision, dict) or decision.get("bulk_ai_approved"):
+        return False
+    reviewer = decision.get("reviewer")
+    reviewed_at = decision.get("updated_at")
+    if (
+        decision.get("status") not in REVIEW_STATUSES
+        or not isinstance(reviewer, str)
+        or not reviewer.strip()
+        or not isinstance(reviewed_at, str)
+    ):
+        return False
+    try:
+        timestamp = datetime.fromisoformat(reviewed_at)
+    except ValueError:
+        return False
+    return timestamp.tzinfo is not None
+
+
+def _is_verified_image_annotation(decision: object) -> bool:
+    return (
+        _decision_has_reviewer(decision)
+        and isinstance(decision, dict)
+        and decision.get("status") in {"APPROVED", "CORRECTED"}
+    )
+
 
 PAGE = r"""<!doctype html>
 <html lang="en">
@@ -116,8 +151,9 @@ button.active-tool { outline: 2px solid #e29a28; }
 <header><h1>Person annotation review</h1><span id="progress">Loading review package…</span></header>
 <div class="layout">
 <aside>
-  <label for="audit-filter">AI audit filter</label>
+  <label for="audit-filter">Review queue</label>
   <select id="audit-filter">
+    <option value="NEEDS_HUMAN_REVIEW">Needs individual visual review</option>
     <option value="BULK_APPROVED">Bulk-approved — verify visually</option>
     <option value="PENDING_PRIORITY">Pending — highest priority first</option>
     <option value="ALL">All samples</option><option value="HIGH">High priority suspicious</option>
@@ -143,7 +179,13 @@ button.active-tool { outline: 2px solid #e29a28; }
   </div>
   <div class="legend"><span>Human annotation / corrected label</span><span class="ai">AI prediction (confidence shown)</span></div>
   <div class="meta"><span>Camera group: <b id="camera">—</b></span><span>Current status: <b id="current-status">PENDING</b></span><span>Person boxes: <b id="box-count">0</b></span><span>Review ID: <b id="review-id">—</b></span></div>
-  <div class="meta progress-counts" id="progress-counts"></div>
+  <section class="panel" style="margin:12px 0">
+    <h2>Annotation progress</h2>
+    <p class="help">Image samples are not tracking sequences. Only individually attributed image decisions count as verified; sequence readiness is reported separately.</p>
+    <div class="meta progress-counts" id="progress-counts"></div>
+    <div class="meta progress-counts" id="sequence-progress"></div>
+    <p class="help">For persistent IDs and video-frame annotations, prepare a sequence template and open the <a href="http://127.0.0.1:8767/">sequence annotation interface</a>.</p>
+  </section>
   <p id="bulk-approval-notice" class="audit-warning" hidden>This sample was bulk-approved at your request without individual visual confirmation. Inspect it before relying on APPROVED.</p>
   <section id="audit-panel" class="panel audit">
     <h2>Independent AI audit <span class="help">(review aid only; never ground truth)</span></h2>
@@ -159,7 +201,6 @@ button.active-tool { outline: 2px solid #e29a28; }
   <section class="panel suggestions">
     <h2>Confirm AI suggestions</h2>
     <p class="help">Bulk acceptance only includes unmatched predictions with confidence ≥ 0.50. Individual acceptance is your explicit confirmation, including for uncertain boxes. Reject or accept predictions one at a time; decisions are still saved separately.</p>
-    <div class="actions"><button id="accept-high" class="primary">Accept all high-confidence suggestions</button><span id="high-count" class="help"></span></div>
     <div id="ai-prediction-list" class="suggestion-list"></div>
   </section>
   <div class="below">
@@ -182,7 +223,7 @@ button.active-tool { outline: 2px solid #e29a28; }
         <button class="status-button" data-status="REJECTED">REJECTED</button>
         <button class="status-button" data-status="NEEDS_REVIEW">NEEDS_REVIEW</button>
       </div>
-      <p class="help">Saving writes decisions to <code>review_decisions.json</code> and changed boxes to <code>corrections/</code>; candidate labels are never changed.</p>
+      <p class="help">Saving requires a reviewer label and writes an attributed decision to <code>review_decisions.json</code> and changed boxes to <code>corrections/</code>; candidate labels are never changed. AI boxes must be accepted one at a time.</p>
       <div id="message" role="status" aria-live="polite"></div>
     </section>
   </div>

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sys
+import warnings
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -63,8 +65,41 @@ def is_person_box(bbox: Sequence[float], frame_width: int, frame_height: int) ->
     return True
 
 
+def resolve_person_class_id(names: Any) -> int:
+    """Return the unique class ID named ``person`` or fail closed."""
+    if isinstance(names, Mapping):
+        entries = list(names.items())
+    elif isinstance(names, (list, tuple)):
+        entries = list(enumerate(names))
+    else:
+        raise ValueError("checkpoint is missing usable class-name metadata")
+
+    person_ids: list[int] = []
+    seen_ids: set[int] = set()
+    for raw_class_id, name in entries:
+        if isinstance(raw_class_id, bool):
+            raise ValueError("checkpoint class IDs must be integers")
+        try:
+            class_id = int(raw_class_id)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid checkpoint class ID: {raw_class_id!r}") from exc
+        if class_id < 0 or class_id in seen_ids:
+            raise ValueError(f"invalid or duplicate checkpoint class ID: {raw_class_id!r}")
+        seen_ids.add(class_id)
+        if isinstance(name, str) and name.strip().casefold() == "person":
+            person_ids.append(class_id)
+
+    if len(person_ids) != 1:
+        classes = ", ".join(f"{key}: {value!r}" for key, value in entries)
+        raise ValueError(
+            "expected exactly one class named 'person'; "
+            f"checkpoint metadata contains [{classes}]"
+        )
+    return person_ids[0]
+
+
 class PersonDetector:
-    """Filter YOLOv8 predictions down to COCO class 0 (person)."""
+    """Filter YOLO predictions using the checkpoint's validated person class."""
 
     def __init__(
         self,
@@ -84,6 +119,12 @@ class PersonDetector:
             print(f"weights not found: {weights}; using {path}")
         self.weights = path
         self.model = YOLO(str(path))
+        try:
+            self.person_class_id = resolve_person_class_id(getattr(self.model, "names", None))
+        except ValueError as exc:
+            message = f"Refusing checkpoint {path}: {exc}"
+            warnings.warn(message, RuntimeWarning, stacklevel=2)
+            raise ValueError(message) from exc
         self.confidence = confidence
         self.imgsz = imgsz
         self.max_det = max_det
@@ -92,7 +133,7 @@ class PersonDetector:
     def detect(self, frame: Any) -> list[dict[str, object]]:
         result = self.model(
             frame,
-            classes=[PERSON_CLASS_ID],
+            classes=[self.person_class_id],
             conf=self.confidence,
             iou=self.nms_iou,
             imgsz=self.imgsz,

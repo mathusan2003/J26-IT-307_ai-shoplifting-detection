@@ -2,7 +2,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.detector import ACTIVE_WEIGHTS, MODEL_PRIORITY, PERSON_CLASS_ID, PersonDetector, is_person_box, resolve_weights
+from src.detector import (
+    ACTIVE_WEIGHTS,
+    MODEL_PRIORITY,
+    PERSON_CLASS_ID,
+    PersonDetector,
+    is_person_box,
+    resolve_person_class_id,
+    resolve_weights,
+)
 
 
 class WeightPriorityTests(unittest.TestCase):
@@ -13,7 +21,7 @@ class WeightPriorityTests(unittest.TestCase):
         self.assertFalse(is_person_box([10, 10, 400, 80], 1280, 720))
         self.assertFalse(is_person_box([10, 10, 20, 22], 1280, 720))
 
-    def test_priority_order_prefers_person_track_weights(self):
+    def test_priority_order_preserves_existing_default_checkpoint(self):
         self.assertEqual(ACTIVE_WEIGHTS, "models/yolov8n-person-track.pt")
         self.assertEqual(
             MODEL_PRIORITY,
@@ -65,6 +73,8 @@ class WeightPriorityTests(unittest.TestCase):
                     return [_Result()]
 
             class _YOLO:
+                names = {0: "person"}
+
                 def __init__(self, path):
                     self.path = path
 
@@ -86,6 +96,35 @@ class WeightPriorityTests(unittest.TestCase):
             self.assertEqual(calls[0]["iou"], 0.60)
             self.assertEqual(detections[0]["class"], "person")
             self.assertEqual(detector.weights, weights)
+
+    def test_class_mapping_uses_checkpoint_name_not_a_fixed_class_zero(self):
+        self.assertEqual(resolve_person_class_id(["car", "person", "item"]), 1)
+
+    def test_incorrect_checkpoint_class_metadata_warns_and_fails_closed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            weights = Path(temporary) / "item.pt"
+            weights.write_bytes(b"weights")
+
+            class _YOLO:
+                names = {0: "item"}
+
+                def __init__(self, path):
+                    self.path = path
+
+            import ultralytics
+
+            original = ultralytics.YOLO
+            ultralytics.YOLO = _YOLO
+            try:
+                with self.assertWarnsRegex(RuntimeWarning, "class named 'person'"):
+                    with self.assertRaisesRegex(ValueError, "Refusing checkpoint"):
+                        PersonDetector(weights)
+            finally:
+                ultralytics.YOLO = original
+
+    def test_missing_person_class_metadata_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "exactly one class named 'person'"):
+            resolve_person_class_id({0: "item"})
 
     def test_detector_defaults_match_crowded_inference_settings(self):
         self.assertEqual(PersonDetector.__init__.__defaults__[1], 0.20)
