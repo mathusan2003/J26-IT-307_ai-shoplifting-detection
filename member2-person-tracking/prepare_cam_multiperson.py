@@ -94,11 +94,16 @@ def write_dataset_yaml(output: Path) -> Path:
 
 
 def prepare(source: Path, output: Path, val_ratio: float = 0.2, seed: int = 42) -> dict[str, int]:
+    source = source.resolve()
+    output = output.resolve()
+    if output == source or source in output.parents:
+        raise ValueError(f"Output directory must not be the source directory or one of its subdirectories: {output}")
+    if output.exists():
+        raise FileExistsError(f"Refusing to overwrite existing dataset directory: {output}")
+
     images = list_images(source)
     if not images:
         raise FileNotFoundError(f"No .jpg, .jpeg, or .png images found under {source}")
-    if output.exists():
-        shutil.rmtree(output)
     train_images, val_images = split_images(images, val_ratio=val_ratio, seed=seed)
     train_count, train_labelled = write_split(train_images, source, output, "train")
     val_count, val_labelled = write_split(val_images, source, output, "val")

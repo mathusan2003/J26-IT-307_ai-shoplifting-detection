@@ -14,6 +14,11 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+
+from ultralytics_settings import configure_ultralytics_settings
+
+configure_ultralytics_settings()
+
 VIDEO_DIR = PROJECT_ROOT / "data" / "cleaned_videos"
 VIDEO_OUTPUT_DIR = PROJECT_ROOT / "outputs" / "videos"
 JSON_OUTPUT_DIR = PROJECT_ROOT / "outputs" / "json"

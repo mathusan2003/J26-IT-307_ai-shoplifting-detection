@@ -82,21 +82,99 @@ overlays, polygon zone analytics, and writes frame telemetry including
 trajectories, zone, dwell, transitions, and occupancy. Use `--show` for the
 live window; omit it for headless servers.
 
-The training command starts from `models/yolov8n.pt` by default. The defaults
-are 100 epochs, batch size 16, eight workers, and patience 20, with mosaic,
-mixup, and camera-tilt settings suited to crowded and partially occluded
-retail scenes. On a CPU-only machine, use a smaller batch and bounded run such
-as `python train_detector.py --epochs 3 --batch 4 --imgsz 640 --device cpu
---workers 0`; CUDA hardware can use the longer 100-epoch run.
+`train_detector.py` and `train_custom.py` start from `models/yolov8n.pt` and
+select device `0` only when `torch.cuda.is_available()` is true; otherwise
+they use CPU. `src/train_yolo.py` uses the same explicit device selection and
+refuses to reuse its existing run directory or output checkpoint. Explicit
+CUDA requests fail early when CUDA is unavailable. The detector scripts use
+new Ultralytics run directories and keep `best.pt` and `last.pt`; optional
+checkpoint exports refuse to overwrite existing files.
 
-Training writes runs to `runs/detect/person_bytetrack/weights/best.pt` and
-copies the best checkpoint to `models/yolov8n-person-track.pt` for the
-tracking demo.
+On 2026-12-01, the module `.venv` was verified with Python 3.12.10,
+PyTorch 2.14.1+cu132, CUDA runtime 13.2, and an NVIDIA RTX 3050 6GB Laptop
+GPU. A CUDA tensor operation and YOLO inference with `device=0` both succeeded.
+Do not reinstall the older optional CUDA requirements over this verified
+environment. Ground-truth training remains gated on human annotation
+verification. An explicitly requested pseudo-label experiment can run on a
+separate dataset and must be reported as AI-generated rather than
+human-verified.
 
-`prepare_person_dataset.py` reads local images from `Dataset/images/`,
-images and videos recursively from `Dataset/shoplifting/`, and sampled frames
-from `Dataset/videos/`, then creates the YOLOv8 layout under
-`Dataset/yolo/`:
+After the full audit finishes, rebuild detailed statistics and run the
+dataset-quality gate before pseudo-label training:
+
+```powershell
+python scripts\summarize_full_person_audit.py --output outputs\ai_pseudo_audit_20261201
+python scripts\validate_pseudo_dataset.py --dataset outputs\ai_pseudo_audit_20261201\experimental_dataset --audit-results outputs\ai_pseudo_audit_20261201\full_audit_results.jsonl
+```
+
+The validator exports box-overlay samples and a provenance manifest.
+`train_pseudo_dataset.py` refuses to train unless `quality_report.json` reports
+a pass.
+
+After training, track only the existing `Dataset/videos/` files with the new
+best checkpoint using
+`python scripts\run_pseudo_bytetrack.py --weights outputs\ai_pseudo_audit_20261201\training\yolov8n_pseudo_20261201\weights\best.pt`.
+Outputs go to a new `outputs/ai_pseudo_audit_20261201/bytetrack/` directory.
+The report includes track-ID counts and throughput; ID-switch metrics require
+ground-truth tracking labels and are not inferred from detector output.
+After the tracking job finishes, verify the input/output pairs, tracking JSON,
+frame counts, sampled video decoding, and export a representative contact sheet:
+
+```powershell
+python scripts\verify_bytetrack_outputs.py --video-dir Dataset\videos --output outputs\ai_pseudo_audit_20261201\bytetrack
+```
+
+The decode verification samples the first, middle, and last output frames; it is
+not a full frame-by-frame codec check. Then create the consolidated report with
+`python scripts\build_pseudo_experiment_report.py --experiment-root outputs\ai_pseudo_audit_20261201`.
+
+All local Ultralytics entry points configure `YOLO_CONFIG_DIR` to the ignored
+project-local `.ultralytics/` directory before importing Ultralytics. This
+avoids depending on the user's Windows roaming settings file.
+
+The optional `requirements-cuda.txt` records the earlier CUDA 12.8 setup and
+is not a command to run over the currently verified CUDA 13.2 environment.
+PyTorch wheels provide their CUDA runtime; the NVIDIA driver is required, but
+a separate CUDA Toolkit installation is not.
+
+`prepare_person_dataset.py` generates pseudo-labels from the local pretrained
+model; those predictions are not ground truth. Review the labels before
+training. Its random image-level split is not appropriate for adjacent frames
+from the same sequence. Both dataset-preparation scripts now refuse to replace
+an existing output directory; choose a fresh output and config path before
+running them.
+The source `Dataset/` images and videos are not training-ready merely because
+they are in a directory.
+
+For a conservative, GPU-backed pseudo-label audit of the local image folders,
+run `python scripts/audit_full_person_dataset.py --batch-size 4 --device 0`
+from this module's working directory. It compares `models/yolov8n.pt` with
+`models/yolov8n_finetuned.pt`, validates YOLO labels, flags model disagreement,
+and writes results, corrected-label suggestions, a camera-group split dataset,
+and a report under `outputs/ai_pseudo_audit_20261201/`. The fine-tuned detector
+is related to the base YOLOv8 model, so agreement is not independent
+ground-truth verification. Only the core `cam multi-person` source can be
+selected for the experimental dataset; other inputs are audited but excluded
+when their sequence/provenance is insufficient. Empty-label images without
+positive cross-model support are kept out of training, and the 64x64
+`Shoplifting/` folder and videos are excluded. The resulting labels and all
+training/validation/test metrics are AI-generated pseudo-label data, not
+human-verified ground truth. This audit does not start training. If the
+generated report shows all three splits are populated and you want to run the
+pseudo-label experiment, use
+`python scripts/train_pseudo_dataset.py --data outputs/ai_pseudo_audit_20261201/experimental_dataset/data.yaml`.
+It requires the verified CUDA device, uses batch size 4 by default, and refuses
+to overwrite an existing run. Its test metrics remain pseudo-label metrics,
+not independent ground-truth performance.
+
+`prepare_cam_multiperson.py` copies images from `Dataset/cam multi-person/`
+and copies matching sibling `.txt` files when present; missing annotations
+become empty label files. Verify class IDs, normalized coordinates, and box
+correctness before use. Its default random frame-level split can leak
+near-identical camera frames between train and validation, so use a
+sequence-grouped split and a separate test set for evaluation.
+
+The YOLO directory layout is:
 
 ```text
 Dataset/yolo/
@@ -109,11 +187,10 @@ Dataset/yolo/
 └── (data.yaml is written to configs/data.yaml)
 ```
 
-Each generated label file uses one normalized `class_id x_center y_center
-width height` row per person, with class `0` named `person`. The generated
-configuration uses `images/train` and `images/val` relative to the dataset
-root. Dataset contents and generated training outputs remain local and are
-ignored by Git.
+Each YOLO label row must use normalized `class_id x_center y_center width
+height` values, with class `0` named `person`. Keep unreviewed pseudo-labels
+clearly distinguished from ground truth. Dataset contents and generated
+training outputs remain local and are ignored by Git.
 
 `main.py` and `demo_track.py` emit only the fields currently approved in `docs/api-contract.md`:
 `frame_id`, `tracks[].person_id`, `tracks[].bbox`, and `tracks[].center`.
@@ -161,14 +238,20 @@ target is at least 25 FPS.
 
 ### Cam multi-person fine-tune
 
-`prepare_cam_multiperson.py` copies `Dataset/cam multi-person` into
-`Dataset/yolo_cam_multiperson/` (80/20, `seed=42`) and writes
-`dataset.yaml` with class `0: person`. The prepared split is 14,389 images:
-11,511 train and 2,878 val. None of the source images had a `.txt` box file,
-so all 14,389 label files are empty. Add class-0 boxes beside the source
-images and rerun the script before training. Zip and train from
+`prepare_cam_multiperson.py` creates an 80/20 split (`seed=42`) and writes
+`dataset.yaml` with class `0: person`. It copies sibling label files when
+present and creates empty files only when a source image has no matching
+annotation. Inspect the source labels and prevent sequence leakage before
+training. The default split is frame-random, so use a separate
+sequence-grouped preparation process before fine-tuning. Zip and train from
 `train_cam_multiperson_colab.ipynb`, then save the download as
 `models/yolov8n-cam-multiperson.pt`.
+
+Use [ANNOTATION_REVIEW.md](ANNOTATION_REVIEW.md) and
+`scripts/annotation_review_server.py` to review the existing sample visually.
+The source and candidate labels remain unchanged; decisions and corrected
+label copies are stored separately. The sample is not a ground-truth
+certification.
 
 ```powershell
 python prepare_cam_multiperson.py

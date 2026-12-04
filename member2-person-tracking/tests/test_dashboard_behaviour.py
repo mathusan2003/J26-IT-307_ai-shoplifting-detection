@@ -549,6 +549,19 @@ class WebcamSourceTests(unittest.TestCase):
         self.assertTrue(is_webcam_source(WEBCAM_SOURCE_ID))
         self.assertFalse(is_webcam_source(None))
 
+    def test_webcam_switch_does_not_keep_cctv_ids(self) -> None:
+        from pathlib import Path
+
+        from src.live_session import preserve_track_ids
+
+        clip_a = Path("aisle.mp4")
+        clip_b = Path("checkout.mp4")
+        self.assertTrue(preserve_track_ids(clip_a, clip_b))
+        self.assertFalse(preserve_track_ids(clip_a, "webcam"))
+        self.assertFalse(preserve_track_ids("webcam", clip_a))
+        self.assertFalse(preserve_track_ids("webcam", "webcam"))
+        self.assertFalse(preserve_track_ids(None, clip_a))
+
 
 def _people_only() -> list[dict]:
     return [{"class": "person", "confidence": 0.9, "bbox": [365, 20, 435, 200]}]

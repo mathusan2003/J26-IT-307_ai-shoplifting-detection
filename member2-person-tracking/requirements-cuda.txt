@@ -1,0 +1,5 @@
+# Optional Windows x64 CUDA build for Python 3.12.
+# Install inside this module's virtual environment after requirements.txt.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128

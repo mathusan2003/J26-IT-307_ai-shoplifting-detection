@@ -10,12 +10,21 @@ from pathlib import Path
 import argparse
 import csv
 import json
+import sys
 import time
 import cv2
 import torch
-from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ultralytics_settings import configure_ultralytics_settings
+
+configure_ultralytics_settings()
+
+from ultralytics import YOLO
+
 DEFAULT_OUTPUT = ROOT / "outputs" / "baseline"
 DEFAULT_WEIGHTS = ROOT / "models" / "yolov8n.pt"
 

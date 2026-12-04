@@ -62,6 +62,8 @@ mlruns/
 *.log
 
 # Local Component 2 dataset and YOLO training artefacts
+member2-person-tracking/.ultralytics/
+member2-person-tracking/annotation_reviews/
 member2-person-tracking/Dataset/**
 member2-person-tracking/runs/**
 member2-person-tracking/training_dataset/**

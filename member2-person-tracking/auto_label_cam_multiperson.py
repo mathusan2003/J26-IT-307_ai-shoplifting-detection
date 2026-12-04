@@ -9,6 +9,10 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from ultralytics_settings import configure_ultralytics_settings
+
+configure_ultralytics_settings()
+
 ROOT = Path(__file__).resolve().parent
 DEFAULT_SOURCE = ROOT / "Dataset" / "cam multi-person"
 DEFAULT_WEIGHTS = ROOT / "models" / "yolov8n.pt"
