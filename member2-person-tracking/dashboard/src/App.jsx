@@ -109,7 +109,7 @@ export default function App() {
     if (!last || last.label !== key) grouped.push({ label: key, items: [item] });
     else last.items.push(item);
   }
-  const metrics = state?.eval || { mota: 0, motp: 0, idf1: 0, idsw: 0, reference: "" };
+  const diagnostics = state?.tracking_diagnostics || {};
   const value = state?.value || {
     people_now: peopleNow,
     persistent_ids: active.map((track) => track.id),
@@ -254,15 +254,20 @@ export default function App() {
 
             <div className="stack">
               <div className="card eval-card">
-                <h3>LIVE TRACKING EVALUATION</h3>
-                <p className="value-lead">{metrics.reference || "Session metrics for this camera clip"}</p>
+                <h3>LIVE TRACKING DIAGNOSTICS</h3>
+                <p className="value-lead">
+                  {diagnostics.ground_truth_message ||
+                    "Ground-truth evaluation unavailable – labelled tracking data required."}
+                </p>
                 <div className="eval-grid">
-                  <div><small>MOTA</small><b>{Number(metrics.mota || 0).toFixed(3)}</b></div>
-                  <div><small>MOTP</small><b>{Number(metrics.motp || 0).toFixed(3)}</b></div>
-                  <div><small>IDF1</small><b>{Number(metrics.idf1 || 0).toFixed(3)}</b></div>
-                  <div><small>IDSW</small><b className="warn">{metrics.idsw || 0}</b></div>
                   <div><small>FPS</small><b className="ok">{(state?.fps || 0).toFixed(1)}</b></div>
-                  <div><small>Active tracks</small><b className="ok">{peopleNow}</b></div>
+                  <div><small>Active tracks</small><b className="ok">{active.length}</b></div>
+                  <div><small>Lost tracks</small><b className="warn">{lostNow.length}</b></div>
+                  <div><small>Detections</small><b>{summary.detections_now ?? 0}</b></div>
+                  <div><small>New track IDs</small><b>{diagnostics.new_track_ids ?? 0}</b></div>
+                  <div><small>Track restorations</small><b>{diagnostics.restored_tracks ?? 0}</b></div>
+                  <div><small>Cross-camera handovers</small><b>{diagnostics.cross_camera_handovers ?? 0}</b></div>
+                  <div><small>Association CIoU · diagnostic</small><b>{diagnostics.mean_association_ciou ?? "—"}</b></div>
                 </div>
               </div>
               <div className="card">

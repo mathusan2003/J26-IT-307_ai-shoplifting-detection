@@ -1,22 +1,21 @@
-"""Running MOT-style scores for a live clip without official MOT GT.
-
-Detections in the current frame are the reference. These numbers are for
-panel demonstration of ID continuity, not MOT17 leaderboard scores.
-"""
+"""Diagnostic counters for live tracking sessions without ground truth."""
 from __future__ import annotations
 
+GROUND_TRUTH_UNAVAILABLE_MESSAGE = (
+    "Ground-truth evaluation unavailable – labelled tracking data required."
+)
 
-class LiveEval:
+
+class LiveTrackingDiagnostics:
     def __init__(self) -> None:
-        self.true_positives = 0
-        self.false_positives = 0
-        self.false_negatives = 0
-        self.id_switches = 0
-        self.identity_tp = 0
-        self.iou_sum = 0.0
-        self.iou_count = 0
-        self.restores = 0
-        self.handovers = 0
+        self.detections = 0
+        self.active_track_frames = 0
+        self.lost_track_frames = 0
+        self.new_track_ids = 0
+        self.restored_tracks = 0
+        self.cross_camera_handovers = 0
+        self.association_ciou_sum = 0.0
+        self.association_ciou_count = 0
         self.frames = 0
 
     def observe(
@@ -27,37 +26,34 @@ class LiveEval:
         new_ids: int,
         restores: int,
         handovers: int,
-        mean_iou: float,
+        mean_association_ciou: float,
     ) -> None:
         self.frames += 1
-        self.true_positives += matched
-        self.false_positives += max(0, new_ids)
-        self.false_negatives += max(0, lost)
-        self.id_switches += max(0, new_ids)
-        self.identity_tp += matched + restores
-        self.restores += restores
-        self.handovers += handovers
-        if mean_iou > 0:
-            self.iou_sum += mean_iou
-            self.iou_count += 1
-        _ = detections
+        self.detections += max(0, detections)
+        self.active_track_frames += max(0, matched)
+        self.lost_track_frames += max(0, lost)
+        self.new_track_ids += max(0, new_ids)
+        self.restored_tracks += max(0, restores)
+        self.cross_camera_handovers += max(0, handovers)
+        if mean_association_ciou > 0:
+            self.association_ciou_sum += mean_association_ciou
+            self.association_ciou_count += 1
 
-    def snapshot(self) -> dict[str, float | int]:
-        truth = self.true_positives + self.false_negatives
-        mota = 1.0 - (self.false_positives + self.false_negatives + self.id_switches) / truth if truth else 0.0
-        mota = max(-1.0, min(1.0, mota))
-        motp = self.iou_sum / self.iou_count if self.iou_count else 0.0
-        predicted = self.true_positives + self.false_positives
-        denom = 2 * self.identity_tp + (predicted - self.identity_tp) + (truth - self.identity_tp)
-        idf1 = (2 * self.identity_tp / denom) if denom else 0.0
-        idf1 = max(0.0, min(1.0, idf1))
+    def snapshot(self) -> dict[str, str | int | float | bool | None]:
+        mean_association_ciou = (
+            round(self.association_ciou_sum / self.association_ciou_count, 3)
+            if self.association_ciou_count
+            else None
+        )
         return {
-            "mota": round(mota, 3),
-            "motp": round(motp, 3),
-            "idf1": round(idf1, 3),
-            "idsw": int(self.id_switches),
-            "restores": int(self.restores),
-            "handovers": int(self.handovers),
+            "ground_truth_available": False,
+            "ground_truth_message": GROUND_TRUTH_UNAVAILABLE_MESSAGE,
+            "detections": int(self.detections),
+            "active_track_frames": int(self.active_track_frames),
+            "lost_track_frames": int(self.lost_track_frames),
+            "new_track_ids": int(self.new_track_ids),
+            "restored_tracks": int(self.restored_tracks),
+            "cross_camera_handovers": int(self.cross_camera_handovers),
+            "mean_association_ciou": mean_association_ciou,
             "frames": int(self.frames),
-            "reference": "live session (detections as reference, not MOT17 GT)",
         }

@@ -103,6 +103,59 @@ need adjustment, save the corrected labels with CORRECTED instead.
 The report reflects only the 220-image review sample and does not certify the
 remaining dataset.
 
+## Sequence-level tracking ground truth
+
+The image review package above is not a tracking benchmark: it has no
+persistent person IDs or video-frame sequences. Its 156 bulk-approved samples
+were not individually visually confirmed. The 64 corrected image records are
+also not sequence-level tracking labels. Keep these records separate from
+tracking ground truth.
+
+Create a frame manifest containing ordered frames from one source video and
+create a new annotation template. Templates are unreviewed and contain no
+auto-approved model predictions:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\tracking_ground_truth.py template `
+  path\to\frame_manifest.json outputs\ground_truth\video-01.json `
+  --camera-id camera-01 --sequence-id video-01
+```
+
+In each frame, manually annotate a `tracks` list with `person_id` and an
+absolute-pixel `bbox` (`[x1, y1, x2, y2]`). Keep the same positive integer
+`person_id` for a person throughout that video sequence. Each frame and each
+track annotation has a separate `review_status`, `reviewer`, and timezone-aware
+ISO 8601 `reviewed_at` field. Allowed states are:
+
+- `UNREVIEWED` — no human decision; cannot be used as ground truth.
+- `VERIFIED` — visually checked and accepted without correction.
+- `CORRECTED` — visually checked and corrected by the reviewer.
+- `REJECTED` — annotation rejected; rejected tracks are excluded, and a
+  rejected frame makes its sequence ineligible for evaluation.
+
+Record a reviewer and timestamp for each final decision, including rejected
+annotations and verified empty frames. Use a visual annotation tool to review
+the source video; do not mark model-generated boxes `VERIFIED` without
+individually checking them. The JSON is intentionally sequence-scoped, so ID
+switch and MOT metrics are not carried across camera boundaries.
+
+Assign whole camera/sequence groups to train, validation, or test, validate the
+sequence, and report verified counts:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\tracking_ground_truth.py split `
+  path\to\sequences.json --output outputs\ground_truth\split_manifest.json --seed 42
+.\.venv\Scripts\python.exe scripts\tracking_ground_truth.py validate `
+  outputs\ground_truth\video-01.json --for-evaluation
+.\.venv\Scripts\python.exe scripts\tracking_ground_truth.py report `
+  --sequences outputs\ground_truth\video-01.json
+```
+
+The split command writes one assignment per complete camera/sequence group
+without moving or modifying source frames. `report` also summarizes the legacy
+image-review package separately and never upgrades those decisions into
+tracking ground truth.
+
 ## Export a review sample
 
 From `member2-person-tracking/`, create a fresh output directory (the exporter

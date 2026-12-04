@@ -18,6 +18,10 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(metrics.id_switches, 0)
         self.assertEqual(metrics.idf1, 1.0)
         self.assertEqual(metrics.mota, 1.0)
+        self.assertEqual(metrics.motp, 1.0)
+        self.assertEqual(metrics.id_precision, 1.0)
+        self.assertEqual(metrics.id_recall, 1.0)
+        self.assertIsNone(metrics.hota)
 
     def test_id_switch_and_false_positive_are_counted(self):
         truth = [frame(1, [track(1, [0, 0, 20, 20])]), frame(2, [track(1, [2, 0, 22, 20])])]
@@ -36,6 +40,34 @@ class EvaluationTests(unittest.TestCase):
 
     def test_fps_returns_positive_value(self):
         self.assertGreater(measure_fps(lambda value: value, range(30), warmup_frames=2), 0)
+
+    def test_empty_annotated_frames_have_undefined_metrics_not_zero_scores(self):
+        metrics = evaluate_tracking([frame(1, [])], [frame(1, [])])
+        self.assertIsNone(metrics.mota)
+        self.assertIsNone(metrics.motp)
+        self.assertIsNone(metrics.idf1)
+        self.assertIsNone(metrics.id_precision)
+        self.assertIsNone(metrics.id_recall)
+
+    def test_invalid_tracking_identity_is_rejected(self):
+        invalid = [frame(1, [track(0, [0, 0, 20, 20])])]
+        with self.assertRaisesRegex(ValueError, "invalid person_id"):
+            evaluate_tracking(invalid, [frame(1, [track(1, [0, 0, 20, 20])])])
+
+    def test_duplicate_identity_and_duplicate_box_are_rejected(self):
+        duplicate_identity = frame(
+            1,
+            [track(1, [0, 0, 20, 20]), track(1, [30, 0, 50, 20])],
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate person_id"):
+            evaluate_tracking([duplicate_identity], [frame(1, [])])
+
+        duplicate_box = frame(
+            1,
+            [track(1, [0, 0, 20, 20]), track(2, [0, 0, 20, 20])],
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate bounding boxes"):
+            evaluate_tracking([duplicate_box], [frame(1, [])])
 
 
 if __name__ == "__main__":
