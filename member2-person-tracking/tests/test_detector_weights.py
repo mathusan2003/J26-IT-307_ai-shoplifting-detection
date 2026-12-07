@@ -21,16 +21,12 @@ class WeightPriorityTests(unittest.TestCase):
         self.assertFalse(is_person_box([10, 10, 400, 80], 1280, 720))
         self.assertFalse(is_person_box([10, 10, 20, 22], 1280, 720))
 
-    def test_priority_order_preserves_existing_default_checkpoint(self):
-        self.assertEqual(ACTIVE_WEIGHTS, "models/yolov8n-person-track.pt")
-        self.assertEqual(
-            MODEL_PRIORITY,
-            [
-                "models/yolov8n-person-track.pt",
-                "models/yolov8n-cam-multiperson.pt",
-                "models/yolov8n.pt",
-            ],
-        )
+    def test_default_is_a_compatible_person_checkpoint(self):
+        # The old default (yolov8n-person-track.pt) names its only class 'item' and is refused.
+        # The default must point at a checkpoint whose class 0 is named 'person'.
+        self.assertEqual(ACTIVE_WEIGHTS, "models/yolov8n.pt")
+        self.assertEqual(MODEL_PRIORITY, ["models/yolov8n.pt", "models/yolov8n_finetuned.pt"])
+        self.assertNotIn("models/yolov8n-person-track.pt", MODEL_PRIORITY)
         self.assertEqual(PERSON_CLASS_ID, 0)
 
     def test_missing_file_falls_through_priority_and_explicit_file_wins(self):
@@ -39,11 +35,13 @@ class WeightPriorityTests(unittest.TestCase):
             models = root / "models"
             models.mkdir()
             (models / "yolov8n.pt").write_bytes(b"base")
-            (models / "yolov8n-cam-multiperson.pt").write_bytes(b"cam")
+            (models / "yolov8n_finetuned.pt").write_bytes(b"tuned")
+            # A missing explicit file falls through MODEL_PRIORITY, which now holds only compatible checkpoints.
             resolved = resolve_weights("models/yolov8n-person-track.pt", roots=[root])
-            self.assertEqual(resolved.name, "yolov8n-cam-multiperson.pt")
-            (models / "yolov8n-person-track.pt").write_bytes(b"tuned")
-            self.assertEqual(resolve_weights(None, roots=[root]).name, "yolov8n-person-track.pt")
+            self.assertEqual(resolved.name, "yolov8n.pt")
+            (models / "yolov8n.pt").unlink()
+            self.assertEqual(resolve_weights(None, roots=[root]).name, "yolov8n_finetuned.pt")
+            (models / "yolov8n.pt").write_bytes(b"base")
             explicit = models / "yolov8n.pt"
             self.assertEqual(resolve_weights(explicit, roots=[root]), explicit)
 

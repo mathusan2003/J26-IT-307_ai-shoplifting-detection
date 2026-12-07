@@ -16,11 +16,13 @@ from ultralytics_settings import configure_ultralytics_settings
 configure_ultralytics_settings()
 
 PERSON_CLASS_ID = 0
-ACTIVE_WEIGHTS = "models/yolov8n-person-track.pt"
+# Default must be a checkpoint whose class 0 is named 'person'. models/yolov8n-person-track.pt and
+# models/yolov8n-cam-multiperson.pt name their only class 'item', so PersonDetector refuses them
+# (see outputs/dashboard_phase6/tracking_root_cause_report.md). Only compatible checkpoints belong here.
+ACTIVE_WEIGHTS = "models/yolov8n.pt"
 MODEL_PRIORITY = [
     ACTIVE_WEIGHTS,
-    "models/yolov8n-cam-multiperson.pt",
-    "models/yolov8n.pt",
+    "models/yolov8n_finetuned.pt",
 ]
 
 
