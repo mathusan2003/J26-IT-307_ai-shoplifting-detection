@@ -2,6 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import Alerts from "./Alerts.jsx";
 import BehaviourAnalysis from "./BehaviourAnalysis.jsx";
 import ObjectDetection from "./ObjectDetection.jsx";
+import ModelSelector from "./ModelSelector.jsx";
+import ComparisonPanel from "./ComparisonPanel.jsx";
+import AnalyticsPanel from "./AnalyticsPanel.jsx";
+import MetricLabel from "./MetricLabel.jsx";
 
 const NAV = [
   { label: "Dashboard", page: null },
@@ -51,11 +55,29 @@ function mergeSources(sources, currentSource) {
   return rows;
 }
 
+const QUALITY_ORDER = ["original", "720p", "480p"];
+const PREVIEW_NOTE =
+  "Lower-resolution previews are for viewing and demonstration. Final model evaluation always uses the original video.";
+const PLAYBACK_STATUS = {
+  playing: "Playing",
+  warming_up: "Warming up (first frame)",
+  loading: "Loading model",
+  paused: "Paused",
+  failed: "Failed",
+  idle: "Idle",
+};
+
+function formatMb(bytes) {
+  if (!bytes) return "—";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export default function App() {
   const [state, setState] = useState(null);
   const [sources, setSources] = useState([]);
   const [streamKey, setStreamKey] = useState(0);
   const [page, setPage] = useState("tracking");
+  const [controlError, setControlError] = useState("");
 
   async function postControl(body) {
     const response = await fetch("/api/control", {
@@ -66,8 +88,10 @@ export default function App() {
     const payload = await response.json();
     if (!response.ok) {
       console.error("control failed", payload);
+      setControlError(payload.error || "The dashboard could not apply that change.");
       return;
     }
+    setControlError("");
     setState(payload);
   }
 
@@ -102,6 +126,11 @@ export default function App() {
   const zones = state?.zones || { Entrance: 0, "Inside Store": 0, Checkout: 0 };
   const momentEvents = (state?.events || []).filter((event) => event.time === videoTime);
   const sourceList = mergeSources(sources, state?.source);
+  const currentRow = sourceList.find((item) => item.id === state?.source || item.file === state?.source);
+  const qualityOptions = currentRow?.quality_options
+    ? QUALITY_ORDER.filter((key) => currentRow.quality_options[key]).map((key) => [key, currentRow.quality_options[key]])
+    : [];
+  const playback = state?.playback;
   const grouped = [];
   for (const item of sourceList) {
     const key = item.group_label || "Other clips";
@@ -231,7 +260,42 @@ export default function App() {
                     </optgroup>
                   ))}
                 </select>
+                {qualityOptions.length > 0 && (
+                  <select
+                    className="view-mode scenario-select quality-select"
+                    aria-label="Playback quality"
+                    title={PREVIEW_NOTE}
+                    value={playback?.quality || "original"}
+                    onChange={async (event) => {
+                      await postControl({ action: "quality", quality: event.target.value });
+                      setStreamKey((value) => value + 1);
+                    }}
+                  >
+                    {qualityOptions.map(([key, info]) => (
+                      <option key={key} value={key}>
+                        {info.label}
+                        {info.resolution ? ` · ${info.resolution}` : ""}
+                        {info.size_bytes ? ` · ${formatMb(info.size_bytes)}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
+              {state?.source && (
+                <div className="playback-strip">
+                  <span>Quality: <strong>{playback?.label || "Original quality"}</strong></span>
+                  <span>Resolution: {playback?.resolution || "—"}</span>
+                  <span>File size: {formatMb(playback?.size_bytes)}</span>
+                  <span>Playback: {PLAYBACK_STATUS[state?.status] || state?.status || "—"}</span>
+                  {playback && !playback.authoritative && (
+                    <span className="playback-note">Viewing preview: {PREVIEW_NOTE}</span>
+                  )}
+                  {controlError && <span className="playback-error">{controlError}</span>}
+                </div>
+              )}
+              {!state?.source && controlError && (
+                <div className="playback-strip"><span className="playback-error">{controlError}</span></div>
+              )}
               <div className="video-wrap">
                 <img alt="Live tracking" src={`/stream.mjpg?k=${streamKey}`} />
                 <div className="badge">{state?.algorithm || "BYTETRACK_ACTIVE"}</div>
@@ -243,6 +307,7 @@ export default function App() {
                   <div className="scenario-chip">{state.scenario.description}</div>
                 )}
                 {state?.status === "loading" && <div className="overlay">Loading YOLOv8 detector… first start takes a minute on CPU</div>}
+                {state?.status === "warming_up" && <div className="overlay">Warming up the detector on the first frame… this is not an error</div>}
                 {state?.source_error && state?.status !== "loading" && (
                   <div className="overlay">{state.source_error}</div>
                 )}
@@ -253,6 +318,7 @@ export default function App() {
             </div>
 
             <div className="stack">
+              <ModelSelector active={state?.model} />
               <div className="card eval-card">
                 <h3>LIVE TRACKING DIAGNOSTICS</h3>
                 <p className="value-lead">
@@ -260,16 +326,18 @@ export default function App() {
                     "Ground-truth evaluation unavailable – labelled tracking data required."}
                 </p>
                 <div className="eval-grid">
-                  <div><small>FPS</small><b className="ok">{(state?.fps || 0).toFixed(1)}</b></div>
-                  <div><small>Active tracks</small><b className="ok">{active.length}</b></div>
-                  <div><small>Lost tracks</small><b className="warn">{lostNow.length}</b></div>
-                  <div><small>Detections</small><b>{summary.detections_now ?? 0}</b></div>
-                  <div><small>New track IDs</small><b>{diagnostics.new_track_ids ?? 0}</b></div>
-                  <div><small>Track restorations</small><b>{diagnostics.restored_tracks ?? 0}</b></div>
-                  <div><small>Cross-camera handovers</small><b>{diagnostics.cross_camera_handovers ?? 0}</b></div>
-                  <div><small>Association CIoU · diagnostic</small><b>{diagnostics.mean_association_ciou ?? "—"}</b></div>
+                  <div><small><MetricLabel metric="fps">FPS</MetricLabel></small><b className="ok">{(state?.fps || 0).toFixed(1)}</b></div>
+                  <div><small><MetricLabel metric="active_tracks">Active tracks</MetricLabel></small><b className="ok">{active.length}</b></div>
+                  <div><small><MetricLabel metric="lost_tracks">Lost tracks</MetricLabel></small><b className="warn">{lostNow.length}</b></div>
+                  <div><small><MetricLabel metric="detections">Detections</MetricLabel></small><b>{summary.detections_now ?? 0}</b></div>
+                  <div><small><MetricLabel metric="new_track_ids">New track IDs</MetricLabel></small><b>{diagnostics.new_track_ids ?? 0}</b></div>
+                  <div><small><MetricLabel metric="track_restorations">Track restorations</MetricLabel></small><b>{diagnostics.restored_tracks ?? 0}</b></div>
+                  <div><small><MetricLabel metric="cross_camera_handovers">Cross-camera handovers</MetricLabel></small><b>{diagnostics.cross_camera_handovers ?? 0}</b></div>
+                  <div><small><MetricLabel metric="association_ciou">Association CIoU · diagnostic</MetricLabel></small><b>{diagnostics.mean_association_ciou ?? "—"}</b></div>
                 </div>
               </div>
+              <ComparisonPanel />
+              <AnalyticsPanel />
               <div className="card">
                 <h3>THIS CAMERA MOMENT</h3>
                 <div className="now-count">
@@ -364,7 +432,7 @@ export default function App() {
                 <div><small>PEOPLE NOW</small><b className="ok">{peopleNow}</b></div>
                 <div><small>LOST NOW</small><b className="warn">{lostNow.length}</b></div>
                 <div><small>CAMERA TIME</small><b>{videoTime}</b></div>
-                <div><small>FPS</small><b className="ok">{(state?.fps || 0).toFixed(1)}</b></div>
+                <div><small><MetricLabel metric="fps">FPS</MetricLabel></small><b className="ok">{(state?.fps || 0).toFixed(1)}</b></div>
               </div>
               <p className="latency">Live frame {state?.frame_id || 0} · latency {state?.latency_ms || 0} ms</p>
             </div>

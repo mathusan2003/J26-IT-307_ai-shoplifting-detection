@@ -120,7 +120,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Track people from detection-result JSON.")
     parser.add_argument("input", type=Path, nargs="?", help="JSON detection frames (legacy mode)")
     parser.add_argument("--video", type=Path, help="CCTV video or camera stream (video mode)")
-    parser.add_argument("--weights", type=Path, default=Path("models/yolov8n-person-track.pt"))
+    parser.add_argument("--weights", type=Path, default=Path("models/yolov8n.pt"))
     parser.add_argument("--output", type=Path, default=Path("outputs/tracking_log.json"))
     parser.add_argument("--output-video", type=Path)
     parser.add_argument("--zones", type=Path, default=Path("configs/zones.json"))

@@ -49,10 +49,18 @@ def sequence_document():
 
 class TrackingGroundTruthTests(unittest.TestCase):
     def test_templates_start_unreviewed_without_promoting_candidate_labels(self):
+        # The contract requires a real timestamp and image size for every frame (see src/ground_truth.py),
+        # so the template manifest must supply them. Values here are fixture data only.
         template = create_sequence_template(
             "camera-1",
             "video-1",
-            [{"frame_id": 0, "image": "frames/000000.jpg"}],
+            [{
+                "frame_id": 0,
+                "image": "frames/000000.jpg",
+                "timestamp": "00:00:00.000",
+                "image_width": 1280,
+                "image_height": 720,
+            }],
         )
         self.assertEqual(template["frames"][0]["review_status"], "UNREVIEWED")
         self.assertEqual(template["frames"][0]["tracks"], [])

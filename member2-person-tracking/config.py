@@ -7,7 +7,7 @@ from pathlib import Path
 
 @dataclass
 class TrackingConfig:
-    model_weights: Path = Path("models/yolov8n-person-track.pt")
+    model_weights: Path = Path("models/yolov8n.pt")  # COCO person class 0; see src/detector.py
     camera_source: str = "Dataset/videos/not_shoplifting1.mp4"
     output_json: Path = Path("outputs/not_shoplifting1_tracking.json")
     output_video: Path = Path("outputs/not_shoplifting1_tracked.mp4")

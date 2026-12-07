@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .utils import BBox, bottom_center
+from .zone_stability import ZoneDebouncer
 
 
 def point_in_polygon(point: tuple[float, float], polygon: list[list[float]]) -> bool:
@@ -29,8 +30,12 @@ class PersonZoneState:
 
 
 class ZoneAnalytics:
-    def __init__(self, zones_path: str | Path):
+    def __init__(self, zones_path: str | Path, debounce_frames: int = 1):
+        # debounce_frames=1 keeps the original behaviour (zone changes on the first frame it is seen).
+        # Larger values require the new zone to be seen that many times in a row before it is recorded.
         raw = json.loads(Path(zones_path).read_text(encoding="utf-8"))
+        self.debounce_frames = max(1, int(debounce_frames))
+        self._debouncers: dict[int, ZoneDebouncer] = {}
         self.zones: dict[str, list[list[float]]] = raw["zones"] if isinstance(raw, dict) else raw
         self._base_zones = {name: [list(point) for point in polygon] for name, polygon in self.zones.items()}
         self.start_zone = raw.get("start_zone") if isinstance(raw, dict) else None
@@ -56,12 +61,20 @@ class ZoneAnalytics:
 
     def update(self, person_id: int, bbox: BBox, timestamp_seconds: float) -> PersonZoneState:
         state = self.people.setdefault(person_id, PersonZoneState())
-        new_zone = self.zone_for_bbox(bbox)
+        raw_zone = self.zone_for_bbox(bbox)
+        if self.debounce_frames > 1:
+            debouncer = self._debouncers.setdefault(person_id, ZoneDebouncer(self.debounce_frames))
+            new_zone = debouncer.update(raw_zone, timestamp_seconds)
+            # The entry time is when the new zone was first seen, not when it was confirmed.
+            switch_time = debouncer.candidate_started if debouncer.changed else timestamp_seconds
+        else:
+            new_zone = raw_zone
+            switch_time = timestamp_seconds
         if new_zone != state.current_zone:
             if state.current_zone is not None:
-                state.transitions.append({"from": state.current_zone, "to": new_zone, "exited_at": timestamp_seconds})
+                state.transitions.append({"from": state.current_zone, "to": new_zone, "exited_at": switch_time})
             state.current_zone = new_zone
-            state.entered_at = timestamp_seconds if new_zone is not None else None
+            state.entered_at = switch_time if new_zone is not None else None
             if new_zone is not None:
                 state.zone_history.append(new_zone)
         return state

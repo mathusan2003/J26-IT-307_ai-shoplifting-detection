@@ -18,17 +18,22 @@ from .behaviour_bridge import (
     webcam_person_detector_kwargs,
 )
 from .object_bridge import DashboardObjects, empty_object_state, log_m3_objects, member3_object_rows
-from .detector import ACTIVE_WEIGHTS, PersonDetector, resolve_weights
+from .detector import PersonDetector, resolve_weights
+from .analytics_history import AnalyticsHistory, validate_threshold
+from .model_registry import describe_checkpoint, validate_selection
 from .live_eval import LiveTrackingDiagnostics
 from .pipeline import DEFAULT_CONFIG, load_tracker_settings, make_tracker
 from .scenario_catalog import SKIP_TOKENS, catalogue_videos, classify_video
 from .tracking_outcomes import TrackingOutcomes, format_timestamp, is_shelf_zone
 from .visualize import colour_for_id, draw_alerts, draw_occupancy_hud, draw_tracks, draw_zones, require_opencv, zone_caption
 from .zone_analytics import ZoneAnalytics
+from .zone_stability import LIVE_DEBOUNCE_FRAMES
+from .video_previews import QUALITY_LABELS, VIEWING_NOTE, source_options, summary_for_listing
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ZONES = ROOT / "configs" / "zones.json"
-DEFAULT_WEIGHTS = ROOT / ACTIVE_WEIGHTS
+DEFAULT_MODEL = "models/yolov8n.pt"  # dashboard default (approved by the user, 2026-12-08)
+DEFAULT_WEIGHTS = ROOT / DEFAULT_MODEL
 WEBCAM_SOURCE_ID = "webcam"
 WEBCAM_INDEX = 0
 
@@ -99,6 +104,19 @@ def source_label(source: Path | str | None) -> str | None:
     return str(source)
 
 
+def _release_gpu_memory() -> None:
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # noqa: BLE001 - releasing memory is best effort
+        pass
+
+
 class LiveSession:
     def __init__(self) -> None:
         require_opencv()
@@ -110,16 +128,23 @@ class LiveSession:
         self.running = False
         self.source: Path | str | None = None
         self.source_error: str | None = None
+        self.playback: dict[str, Any] = self._empty_playback()  # which file is decoded: original or preview
         self._clock_origin = time.perf_counter()
         self.weights = resolve_weights(DEFAULT_WEIGHTS)
         settings = load_tracker_settings(DEFAULT_CONFIG)
         self.fps_hint = float(settings.get("fps", 25))
         self._imgsz = 1080
         self.detector: PersonDetector | None = None
+        self._warmed = False  # False until the first frame of a newly built detector has been processed
         self._detector_live_mode: bool | None = None
         self._detector_weights = self.weights
+        self._detect_lock = threading.Lock()
+        self.model_rel = DEFAULT_MODEL
+        self.model_info = self._safe_model_info(DEFAULT_MODEL)
+        self.model_status = "pending"
+        self.model_error: str | None = None
         self.tracker = make_tracker(settings)
-        self.analytics = ZoneAnalytics(DEFAULT_ZONES)
+        self.analytics = ZoneAnalytics(DEFAULT_ZONES, debounce_frames=LIVE_DEBOUNCE_FRAMES)
         self.outcomes: TrackingOutcomes | None = None
         self.jpeg: bytes = b""
         self.behaviour_jpeg: bytes = b""
@@ -131,6 +156,11 @@ class LiveSession:
         self.frame_index = 0
         self.selected_id: int | None = None
         self.events: deque[dict[str, Any]] = deque(maxlen=40)
+        self.history = AnalyticsHistory()  # Phase 5: per-run analytics, cleared by _reset_runtime
+        self.conf_threshold: float | None = None  # None = keep the detector's mode default
+        self.history_error: str | None = None
+        self.history_frame_offset = 0
+        self.history_time_offset = 0.0
         self._thread: threading.Thread | None = None
         self._run_id = 0
         self.camera_id = 1
@@ -194,7 +224,57 @@ class LiveSession:
         }
 
     def list_sources(self) -> list[dict[str, str]]:
-        return dashboard_sources(discover_videos())
+        videos = discover_videos()
+        by_name = {path.name: path for path in videos}
+        rows = dashboard_sources(videos)
+        for row in rows:
+            path = by_name.get(row.get("file", ""))
+            if path is not None:
+                row["quality_options"] = summary_for_listing(path)
+        return rows
+
+    @staticmethod
+    def _empty_playback() -> dict[str, Any]:
+        return {
+            "quality": None, "label": None, "file": None, "resolution": "", "size_bytes": None,
+            "fps": None, "authoritative": True, "note": "", "path": None,
+        }
+
+    def _resolve_playback(self, source: Path | str, quality: str | None) -> dict[str, Any]:
+        """Choose the decoded file. Default is 480p when a valid preview exists, else the original.
+
+        Raises ValueError when a preview is requested but no valid preview exists, so the viewer
+        sees the reason instead of a silent fallback.
+        """
+        if is_webcam_source(source):
+            return {**self._empty_playback(), "quality": "live", "label": "Live webcam", "authoritative": True}
+        path = Path(source)
+        wanted = (quality or "").strip().lower() or None
+        options = source_options(path)
+        if wanted is None:
+            wanted = "480p" if "480p" in options else "original"
+        if wanted not in options:
+            raise ValueError(
+                f"No {QUALITY_LABELS.get(wanted, wanted)} preview exists for {path.name}. Choose Original quality."
+            )
+        info = options[wanted]
+        return {
+            "quality": wanted,
+            "label": QUALITY_LABELS[wanted],
+            "file": path.name if wanted == "original" else Path(info["path"]).name,
+            "resolution": info.get("resolution") or "",
+            "size_bytes": info.get("size_bytes"),
+            "fps": info.get("fps"),
+            # Only the original is authoritative for model evaluation. Previews are for viewing.
+            "authoritative": wanted == "original",
+            "note": "" if wanted == "original" else VIEWING_NOTE,
+            "path": str(info["path"]),
+        }
+
+    def _playback_path(self) -> Path | str | None:
+        if self._is_webcam():
+            return None
+        return self.playback.get("path") or self.source
 
     def resolve_video(self, path: Path | str) -> Path:
         raw = Path(path)
@@ -219,7 +299,7 @@ class LiveSession:
     def _open_capture(self):
         if self._is_webcam():
             return self._open_webcam()
-        return self.cv2.VideoCapture(str(self.source))
+        return self.cv2.VideoCapture(str(self._playback_path()))
 
     def _open_webcam(self):
         """Open the first camera that actually returns a frame. Do not force 1280x720."""
@@ -243,8 +323,9 @@ class LiveSession:
             time.sleep(0.15)
         return self.cv2.VideoCapture()
 
-    def open_source(self, path: Path | str) -> None:
+    def open_source(self, path: Path | str, quality: str | None = None) -> None:
         source = self.resolve_source(path)
+        playback = self._resolve_playback(source, quality)  # raises ValueError before any state changes
         with self._lock:
             keep_ids = preserve_track_ids(self.source, source)
             parked, next_id = [], 1
@@ -253,6 +334,7 @@ class LiveSession:
                 next_id = self.tracker._next_id
                 self.camera_id += 1
             self.source = source
+            self.playback = playback
             self.source_error = None
             if self._detector_live_mode is not None and self._detector_live_mode != self._is_webcam():
                 self.detector = None
@@ -341,11 +423,15 @@ class LiveSession:
     def _reset_runtime(self) -> None:
         settings = load_tracker_settings(DEFAULT_CONFIG)
         self.tracker = make_tracker(settings)
-        self.analytics = ZoneAnalytics(DEFAULT_ZONES)
+        self.analytics = ZoneAnalytics(DEFAULT_ZONES, debounce_frames=LIVE_DEBOUNCE_FRAMES)
         self.outcomes = TrackingOutcomes(fps=self.fps_hint, max_missed_frames=self.tracker.max_missed_frames,
                                          analytics=self.analytics)
         self.frame_index = 0
         self.events.clear()
+        self.history = AnalyticsHistory()
+        self.history_error = None
+        self.history_frame_offset = 0
+        self.history_time_offset = 0.0
         self.selected_id = None
         self._run_id += 1
         self.detect_fps = None
@@ -373,10 +459,14 @@ class LiveSession:
             )
             self._detector_weights = self.weights
         self._detector_live_mode = live_mode
+        self._warmed = False  # a new detector needs its first frame (CUDA/model warm-up) before 'playing'
+        self.model_status = "ready"
         return self.detector
 
     def _detect_people(self, frame: Any) -> list[dict[str, Any]]:
         detector = self._ensure_detector()
+        if self.conf_threshold is not None:
+            detector.confidence = self.conf_threshold  # read by the detector on each call; no reload
         if self._is_webcam():
             return detect_webcam_people(detector, frame)
         return list(detector.detect(frame) or [])
@@ -388,8 +478,22 @@ class LiveSession:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
-    def control(self, action: str, source: str | None = None, person_id: int | None = None) -> dict[str, Any]:
-        if action == "pause":
+    def control(
+        self,
+        action: str,
+        source: str | None = None,
+        person_id: int | None = None,
+        quality: str | None = None,
+    ) -> dict[str, Any]:
+        if action == "quality":
+            # Re-open the current clip at another quality. Track IDs restart (same source), so the
+            # run's analytics are reset by _reset_runtime, as they are for any reopen.
+            if self.source is None:
+                raise ValueError("No video is open to change quality for.")
+            was_paused = self.paused
+            self.open_source(self.source, quality)
+            self.paused = was_paused
+        elif action == "pause":
             self.paused = True
         elif action == "resume":
             self.paused = False
@@ -401,10 +505,60 @@ class LiveSession:
             self.paused = False
             self._ensure_thread()
         elif action == "open" and source:
-            self.open_source(source)
+            self.open_source(source, quality)
             self.paused = False
         elif action == "select":
             self.selected_id = person_id
+        return self.snapshot()
+
+    def _safe_model_info(self, rel_path: str) -> dict[str, Any]:
+        try:
+            return describe_checkpoint(rel_path, ROOT)
+        except Exception:  # noqa: BLE001 - shown to the viewer as unavailable
+            return {}
+
+    def _model_payload(self) -> dict[str, Any]:
+        info = self.model_info or {}
+        return {
+            "path": self.model_rel,
+            "file": info.get("file") or Path(self.model_rel).name,
+            "size_mb": info.get("size_mb"),
+            "architecture": info.get("architecture"),
+            "task": info.get("task"),
+            "class_count": info.get("class_count"),
+            "class_names": info.get("class_names") or {},
+            "person_class_id": info.get("person_class_id"),
+            "compatible": bool(info.get("compatible")),
+            "reason": info.get("reason") or "",
+            "status": self.model_status,
+            "error": self.model_error,
+            "webcam_note": "Live webcam always uses models/yolov8n.pt (fixed COCO detector).",
+        }
+
+    def set_model(self, rel_path: str, architecture: str | None = None) -> dict[str, Any]:
+        """Switch the CCTV person detector. Incompatible checkpoints, and checkpoints whose identified
+        architecture contradicts the selected architecture, are rejected before any state changes."""
+        info = validate_selection(rel_path, ROOT, architecture)  # raises ModelRejected
+        with self._lock:
+            was_running = (not self.paused) and self.source is not None
+            self.paused = True
+            self.model_status = "loading"
+            self.model_error = None
+        with self._detect_lock:  # waits for any in-flight inference
+            with self._lock:
+                self.detector = None
+                self._detector_live_mode = None
+                self.weights = Path(info["abs_path"])
+                self._detector_weights = self.weights
+                self.model_rel = info["path"]
+                self.model_info = info
+                self._reset_runtime()  # new tracker; clears tracks, detections, events, diagnostics
+            _release_gpu_memory()
+        with self._lock:
+            self.paused = not was_running
+            self.model_status = "loading" if was_running else "pending"
+        if was_running:
+            self._ensure_thread()
         return self.snapshot()
 
     def snapshot(self) -> dict[str, Any]:
@@ -414,6 +568,7 @@ class LiveSession:
             payload["events"] = list(self.events)
             payload["source"] = self._source_name()
             payload["source_error"] = self.source_error
+            payload["playback"] = dict(self.playback)
             payload["tracking_diagnostics"] = self.diagnostics.snapshot()
             payload["alerts"] = list(self.alerts)
             if self._is_webcam():
@@ -424,18 +579,56 @@ class LiveSession:
                 }
             if self.source is None:
                 payload["status"] = "idle"
+            elif self.detector is None and self.source_error:
+                # The detector could not start (for example a refused checkpoint). This is a
+                # failure, not a slow load, so the UI must show the error instead of 'loading'.
+                payload["status"] = "failed"
             elif self.paused:
                 payload["status"] = "paused"
             elif self.detector is None:
                 payload["status"] = "loading"
+            elif not self._warmed:
+                # Detector exists but no frame has been processed yet: first CUDA/model warm-up.
+                payload["status"] = "warming_up"
             else:
                 payload["status"] = "playing"
             payload["objects"] = dict(self._last_objects)
+            payload["model"] = self._model_payload()
             payload["pipeline"] = self._pipeline_status(
                 int((payload.get("summary") or {}).get("active") or 0),
                 payload.get("behaviour") or empty_behaviour_state(),
             )
             return payload
+
+    def analytics_snapshot(self) -> dict[str, Any]:
+        """Backend-recorded analytics for this run. Read-only copy."""
+        with self._lock:
+            data = self.history.summary(self.conf_threshold)
+            data["events"] = list(self.events)
+            data["source"] = self._source_name()
+            data["model"] = self.model_rel
+            data["model_status"] = self.model_status
+            if self.source is None:
+                data["status"] = "idle"
+            elif self.paused:
+                data["status"] = "paused"
+            elif self.detector is None:
+                data["status"] = "loading"
+            else:
+                data["status"] = "playing"
+            data["frame_index"] = self.frame_index
+            data["history_error"] = self.history_error
+        data["generated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        return data
+
+    def set_confidence_threshold(self, value: Any) -> dict[str, Any]:
+        """Set the detector confidence threshold. Raises ValueError for out-of-range input."""
+        number = validate_threshold(value)
+        with self._lock:
+            self.conf_threshold = number
+            stamp = format_timestamp(self.frame_index / max(self.fps_hint, 1e-6))
+            self.events.appendleft({"time": stamp, "text": f"Detector threshold set to {number:.2f}"})
+        return {"threshold": number}
 
     def mjpeg_bytes(self) -> bytes:
         with self._lock:
@@ -547,6 +740,9 @@ class LiveSession:
                         continue
                     capture.release()
                     capture = self._open_capture()
+                    # Keep analytics time running across a clip loop (frame_index restarts at 0).
+                    self.history_frame_offset += self.frame_index
+                    self.history_time_offset += self.frame_index / max(self.fps_hint, 1e-6)
                     self.frame_index = 0
                     self._clock_origin = time.perf_counter()
                     self.behaviour.reset(self.analytics.zones)
@@ -554,7 +750,8 @@ class LiveSession:
                 self._last_frame = frame
                 raw = frame.copy()
                 detect_started = time.perf_counter()
-                detections = self._detect_people(frame)
+                with self._detect_lock:  # a model switch waits here, so two detectors never run together
+                    detections = self._detect_people(frame)
                 detect_ms = (time.perf_counter() - detect_started) * 1000
                 instant_detect_fps = 1000.0 / max(detect_ms, 1.0)
                 for det in detections:
@@ -633,6 +830,18 @@ class LiveSession:
                         else instant_detect_fps
                     )
                     people_rows = frame_record["people"] if frame_record else []
+                    try:  # analytics must never stop tracking; a fault is reported instead
+                        self.history.observe(
+                            self.history_frame_offset + self.frame_index,
+                            self.history_time_offset + elapsed_s,
+                            detections,
+                            records,
+                            frame_record["occupancy"]["by_zone"] if frame_record else None,
+                            {int(row["person_id"]): row.get("zone") for row in frame_record["people"]}
+                            if frame_record else None,
+                        )
+                    except Exception as exc:
+                        self.history_error = f"{type(exc).__name__}: {exc}"
                     height, width = raw.shape[:2]
                     object_rows = member3_object_rows(object_state)
                     behaviour_state = self.behaviour.update(
@@ -705,6 +914,7 @@ class LiveSession:
                         self.objects_jpeg = encoded.tobytes()
                     self._last_objects = object_state
                     self.frame_index += 1
+                    self._warmed = True
                     self._push_events(frame_record)
                     self._last_state = self._build_state(
                         frame_record, records, canvas, trails, len(detections), behaviour_state,
@@ -712,6 +922,10 @@ class LiveSession:
                     self.source_error = None
             except Exception as exc:  # noqa: BLE001 - keep the MJPEG loop alive
                 self.source_error = f"Live pipeline error: {exc}"
+                if self.detector is None:
+                    # The detector cannot start. Pause instead of re-reading the checkpoint every
+                    # 0.5 s; pressing Resume retries after the cause is fixed.
+                    self.paused = True
                 time.sleep(0.5)
                 continue
             # Yield a little so the UI stays responsive on CPU.

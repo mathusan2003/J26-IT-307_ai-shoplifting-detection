@@ -44,6 +44,10 @@ h1 { font-size: 22px; letter-spacing: 0.04em; margin: 8px 0 16px; }
 .scenario-select { font-size: 12px; }
 .hud-alerts { position: absolute; top: 44px; right: 12px; background: #f59e0b; color: #111; font-weight: 700; padding: 4px 8px; border-radius: 6px; font-size: 12px; }
 .scenario-chip { position: absolute; left: 12px; bottom: 12px; background: #0f172acc; color: white; padding: 4px 8px; border-radius: 6px; font-size: 12px; max-width: 70%; }
+.quality-select { margin-left: 8px; }
+.playback-strip { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: #334155; padding: 6px 0; }
+.playback-note { color: #92400e; background: #fef3c7; border-radius: 6px; padding: 2px 6px; }
+.playback-error { color: #b91c1c; font-weight: 600; }
 .eval-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .eval-grid div { background: #f8fafc; border-radius: 10px; padding: 8px; }
 .eval-grid small { display: block; color: #64748b; font-size: 11px; }
@@ -128,3 +132,78 @@ footer { margin-top: 16px; }
   .shell, .grid, .metrics, .lower, .ba-status, .behaviour-lower, .ba-indicators { display: block; }
   .sidebar { display: none; }
 }
+
+/* Phase 2: person tracking model selector */
+.model-card .model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-bottom: 10px; }
+.model-select { width: 100%; min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: white; font-size: 13px; }
+.model-select:disabled { opacity: 0.6; }
+.model-card .model-load { width: auto; margin: 0; padding: 9px 14px; }
+.model-card .model-load:disabled { opacity: 0.5; }
+.model-active { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: 13px; }
+.model-active span { color: #64748b; }
+.model-active b { font-weight: 600; overflow-wrap: anywhere; }
+.model-status { font-size: 12px; color: #64748b; }
+.model-status.ready { color: #15803d; }
+.model-status.loading { color: #b45309; }
+.model-error { color: #b91c1c; font-size: 12px; margin: 8px 0 0; }
+.model-details-toggle { margin-top: 10px; background: none; border: 0; color: #2563eb; padding: 0; font-size: 13px; cursor: pointer; }
+.model-details { margin: 10px 0 0; display: grid; gap: 6px; font-size: 12px; }
+.model-details div { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; }
+.model-details dt { color: #64748b; }
+.model-details dd { margin: 0; overflow-wrap: anywhere; }
+.model-details .ok { color: #15803d; }
+.model-details .danger { color: #b91c1c; }
+@media (max-width: 640px) {
+  .model-card .model-row { grid-template-columns: 1fr; }
+  .model-details div { grid-template-columns: 1fr; gap: 2px; }
+}
+
+/* Phase 3: metric tooltips */
+.metric-label { position: relative; display: inline-flex; align-items: center; gap: 4px; }
+.metric-help { width: 16px; height: 16px; border-radius: 50%; border: 1px solid #94a3b8; background: white; color: #475569; font-size: 11px; line-height: 1; padding: 0; margin: 0; cursor: help; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.metric-help:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.metric-tip { position: absolute; z-index: 50; top: calc(100% + 6px); left: 0; width: min(300px, 86vw); display: grid; gap: 5px; padding: 10px 12px; background: #0f172a; color: #f8fafc; border-radius: 10px; font-size: 12px; font-weight: 400; line-height: 1.4; text-transform: none; letter-spacing: normal; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.25); }
+.metric-tip strong { font-size: 12.5px; }
+.metric-tip b { color: #93c5fd; font-weight: 600; }
+
+/* Phase 3 overrides: beat the generic card-button and eval-grid rules */
+.card .metric-label button.metric-help:not(.primary) { width: 16px; height: 16px; min-width: 16px; padding: 0; margin: 0; border: 1px solid #94a3b8; border-radius: 50%; background: white; color: #475569; font-size: 11px; line-height: 1; }
+.metric-tip b { font-size: 12px; font-family: inherit; color: #93c5fd; font-weight: 600; }
+.metric-tip strong { font-size: 12.5px; font-family: inherit; }
+.card button.model-details-toggle:not(.primary) { width: auto; border: 0; background: none; padding: 0; margin-top: 10px; color: #2563eb; font-size: 13px; }
+
+/* Phase 3: on narrow touch layouts show the tooltip as a fixed sheet inside the viewport */
+@media (max-width: 640px) {
+  .metric-tip { position: fixed; left: 50%; right: auto; top: auto; bottom: 16px; transform: translateX(-50%); width: min(92vw, 340px); max-height: 60vh; overflow: auto; font-size: 13px; z-index: 200; }
+}
+
+/* Phase 4: offline model comparison (read-only view of saved results) */
+.comparison-card .comparison-basis { display: grid; gap: 4px; font-size: 12.5px; margin: 8px 0 10px; }
+.comparison-card .comparison-basis p { margin: 0; }
+.comparison-card .muted-small { font-size: 11.5px; color: #64748b; }
+.comparison-scroll { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 10px; }
+.comparison-table { border-collapse: collapse; width: 100%; min-width: 880px; font-size: 12.5px; }
+.comparison-table th, .comparison-table td { padding: 7px 8px; border-bottom: 1px solid #e2e8f0; text-align: left; vertical-align: top; white-space: nowrap; }
+.comparison-table td:first-child { white-space: normal; min-width: 180px; }
+.comparison-table th { background: #f8fafc; font-weight: 600; }
+.comparison-empty { font-size: 13px; }
+.comparison-command { display: block; white-space: pre-wrap; word-break: break-all; background: #0f172a; color: #e2e8f0; padding: 8px 10px; border-radius: 8px; font-size: 12px; margin-top: 4px; }
+.comparison-card .card-head button.model-load { width: auto; padding: 6px 12px; margin: 0; }
+
+/* Phase 5: tracking analytics */
+.analytics-card .analytics-h { margin: 14px 0 6px; font-size: 13px; }
+.analytics-svg { width: 100%; height: auto; display: block; }
+.analytics-hist { display: flex; align-items: flex-end; gap: 4px; height: 90px; margin-top: 6px; }
+.analytics-hist-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.analytics-hist-bar { width: 100%; background: #64748b; min-height: 1px; }
+.analytics-hist-col small { font-size: 10px; color: #64748b; }
+.analytics-threshold { display: flex; align-items: center; gap: 10px; }
+.analytics-threshold input { flex: 1; }
+.analytics-threshold-value { font-variant-numeric: tabular-nums; min-width: 40px; }
+.analytics-card .analytics-threshold button.model-load { width: auto; margin: 0; padding: 6px 12px; }
+.analytics-events { list-style: none; margin: 0; padding: 0; max-height: 200px; overflow: auto; font-size: 12.5px; }
+.analytics-events li { padding: 4px 0; border-bottom: 1px solid #e2e8f0; }
+.analytics-system { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12.5px; }
+.analytics-system b { display: block; font-size: 13px; }
+.analytics-export { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.analytics-export a { color: #2563eb; }

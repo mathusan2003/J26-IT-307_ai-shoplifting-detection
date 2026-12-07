@@ -248,7 +248,7 @@ class ApiPayloadTests(unittest.TestCase):
             def list_sources(self):
                 return []
 
-            def control(self, action, source=None, person_id=None):
+            def control(self, action, source=None, person_id=None, quality=None):
                 return snapshot
 
             def mjpeg_bytes(self):
