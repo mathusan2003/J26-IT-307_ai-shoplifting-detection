@@ -1,0 +1,11 @@
+[
+  {
+    "incident_id": "INC_001",
+    "timestamp": "2026-11-26T10:30:00",
+    "camera_id": "CAM_01",
+    "shelf_id": "SHELF_03",
+    "incident_type": "confirmed_shoplifting",
+    "verification_status": "verified",
+    "source": "staff_verified"
+  }
+]

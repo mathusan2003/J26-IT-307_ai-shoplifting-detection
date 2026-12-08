@@ -10,6 +10,12 @@ from src.prediction import (
     get_automatic_historical_counts,
 )
 
+from src.shelf_data import (
+    get_shelf_incident_summary,
+    calculate_shelf_risk,
+    get_dataset_info,
+)
+
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BASE_DIR / "models" / "historical_risk_model.joblib"
 
@@ -19,13 +25,20 @@ app = FastAPI(
     version="1.0.0",
 )
 
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:4173",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
 
 model = None
 
@@ -111,5 +124,29 @@ def predict_historical(request: HistoricalPredictionRequest):
     except Exception as exc:
         raise HTTPException(
             status_code=400,
+            detail=str(exc),
+        ) from exc
+
+@app.get("/api/shelf-risk")
+def get_shelf_risk():
+    try:
+        dataset_info = get_dataset_info()
+
+        shelf_summary = get_shelf_incident_summary()
+
+        risk_predictions = calculate_shelf_risk(
+            shelf_summary
+        )
+
+        return {
+            "status": "success",
+            "dataset_info": dataset_info,
+            "shelf_count": len(risk_predictions),
+            "risk_predictions": risk_predictions,
+        }
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
             detail=str(exc),
         ) from exc

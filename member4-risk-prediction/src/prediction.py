@@ -165,15 +165,19 @@ def predict_historical_incidents(model, area, date, previous_day_count, previous
         "LAG_7": previous_7_day_count,
     }])
 
+    
     predicted_count = float(model.predict(features)[0])
     predicted_count = max(0.0, predicted_count)
+    predicted_count = int(round(predicted_count))
 
     return {
         "area": area.strip(),
         "prediction_date": date,
-        "predicted_incident_count": round(predicted_count, 2),
+        "predicted_incident_count": predicted_count,
         "prediction_type": "Next-day historical incident count",
     }
+
+    
 
 
 def get_automatic_historical_counts(csv_path, area, prediction_date):

@@ -140,7 +140,8 @@ def main():
 
     model.fit(train[features], train[target])
 
-    predictions = model.predict(test[features]).clip(min=0)
+    predictions = model.predict(test[features])
+    predictions = pd.Series(predictions).clip(lower=0).round().astype(int).to_numpy()
 
     mae = mean_absolute_error(test[target], predictions)
     rmse = mean_squared_error(

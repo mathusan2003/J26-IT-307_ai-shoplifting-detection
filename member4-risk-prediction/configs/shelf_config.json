@@ -1,0 +1,83 @@
+{
+  "configuration_name": "shop_shelf_configuration",
+  "version": "1.0",
+  "camera": {
+    "camera_id": "CAM_01",
+    "frame_width": null,
+    "frame_height": null
+  },
+  "aisles": [
+    {
+      "aisle_id": "AISLE_01",
+      "shelves": [
+        "SHELF_01",
+        "SHELF_02",
+        "SHELF_03",
+        "SHELF_04",
+        "SHELF_05"
+      ]
+    },
+    {
+      "aisle_id": "AISLE_02",
+      "shelves": [
+        "SHELF_06",
+        "SHELF_07",
+        "SHELF_08",
+        "SHELF_09",
+        "SHELF_10"
+      ]
+    }
+  ],
+  "shelf_zones": [
+    {
+      "shelf_id": "SHELF_01",
+      "aisle_id": "AISLE_01",
+      "coordinates": null
+    },
+    {
+      "shelf_id": "SHELF_02",
+      "aisle_id": "AISLE_01",
+      "coordinates": null
+    },
+    {
+      "shelf_id": "SHELF_03",
+      "aisle_id": "AISLE_01",
+      "coordinates": null
+    },
+    {
+      "shelf_id": "SHELF_04",
+      "aisle_id": "AISLE_01",
+      "coordinates": null
+    },
+    {
+      "shelf_id": "SHELF_05",
+      "aisle_id": "AISLE_01",
+      "coordinates": null
+    },
+    {
+      "shelf_id": "SHELF_06",
+      "aisle_id": "AISLE_02",
+      "coordinates": null
+    },
+    {
+      "shelf_id": "SHELF_07",
+      "aisle_id": "AISLE_02",
+      "coordinates": null
+    },
+    {
+      "shelf_id": "SHELF_08",
+      "aisle_id": "AISLE_02",
+      "coordinates": null
+    },
+    {
+      "shelf_id": "SHELF_09",
+      "aisle_id": "AISLE_02",
+      "coordinates": null
+    },
+    {
+      "shelf_id": "SHELF_10",
+      "aisle_id": "AISLE_02",
+      "coordinates": null
+    }
+  ]
+}
