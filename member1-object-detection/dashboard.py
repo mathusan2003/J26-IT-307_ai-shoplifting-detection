@@ -4,6 +4,7 @@ import tempfile
 import time
 import subprocess
 import threading
+import sys
 
 import av
 import cv2
@@ -12,6 +13,11 @@ import pandas as pd
 import streamlit as st
 from streamlit_webrtc import webrtc_streamer, WebRtcMode
 from ultralytics import YOLO
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from backend.main import TRACKER_CONFIG, draw_detections, get_detections
+
+MODEL_TRACK_LOCK = threading.Lock()
 
 
 # =========================================================
@@ -39,8 +45,7 @@ MODEL_OPTIONS = {
         "evaluation_note": "Baseline validation metrics from its 45-image retail dataset.",
     },
     "SKU-110K (11,743 images; 1-epoch trial)": {
-        "path": PROJECT_ROOT / "runs" / "detect" / "runs" / "detect"
-                / "sku110k_trial" / "weights" / "best.pt",
+        "path": Path(__file__).resolve().parent / "models" / "sku110k_best.pt",
         "class_description": "object",
         "precision": 0.7904,
         "recall": 0.6969,
@@ -207,9 +212,15 @@ def process_video(input_path, raw_output_path, confidence):
 
         frame_count = 0
         total_detections = 0
+        unique_track_ids = set()
         confidence_sum = 0.0
         class_counts = {}
         events = []
+        model_predictor = getattr(model, "predictor", None)
+        if model_predictor is not None:
+            for tracker in getattr(model_predictor, "trackers", []):
+                if hasattr(tracker, "reset"):
+                    tracker.reset()
 
         start_time = time.perf_counter()
         progress = st.progress(0)
@@ -222,36 +233,39 @@ def process_video(input_path, raw_output_path, confidence):
 
             frame_start = time.perf_counter()
 
-            result = model.predict(
-                source=frame,
-                conf=confidence,
-                verbose=False,
-            )[0]
-
-            annotated = result.plot()
+            with MODEL_TRACK_LOCK:
+                result = model.track(
+                    source=frame,
+                    persist=True,
+                    tracker=str(TRACKER_CONFIG),
+                    imgsz=960,
+                    conf=confidence,
+                    iou=0.50,
+                    agnostic_nms=True,
+                    max_det=1000,
+                    verbose=False,
+                )[0]
+            detections = get_detections(
+                result, width=width, height=height, include_track_id=True
+            )
+            annotated = draw_detections(
+                frame, detections, show_track_ids=True
+            )
 
             if annotated.shape[:2] != (height, width):
                 annotated = cv2.resize(annotated, (width, height))
 
             writer.write(annotated)
 
-            frame_scores = []
-            frame_detections = 0
-
-            if result.boxes is not None:
-                for box in result.boxes:
-                    class_id = int(box.cls[0].item())
-                    score = float(box.conf[0].item())
-                    class_name = model.names[class_id]
-
-                    frame_detections += 1
-                    total_detections += 1
-                    confidence_sum += score
-                    frame_scores.append(score)
-
-                    class_counts[class_name] = (
-                        class_counts.get(class_name, 0) + 1
-                    )
+            frame_scores = [item["confidence"] for item in detections]
+            frame_detections = len(detections)
+            total_detections += frame_detections
+            confidence_sum += sum(frame_scores)
+            for item in detections:
+                if item["track_id"] is not None:
+                    unique_track_ids.add(item["track_id"])
+                class_name = item["class"]
+                class_counts[class_name] = class_counts.get(class_name, 0) + 1
 
             frame_count += 1
             elapsed = time.perf_counter() - frame_start
@@ -286,6 +300,8 @@ def process_video(input_path, raw_output_path, confidence):
         return {
             "frames": frame_count,
             "detections": total_detections,
+            "frame_detections_total": total_detections,
+            "unique_tracked_objects": len(unique_track_ids),
             "confidence": (
                 confidence_sum / total_detections
                 if total_detections else 0.0
@@ -375,11 +391,12 @@ if mode == "Recorded Video":
         st.divider()
         st.subheader("Recorded Video Results")
 
-        c1, c2, c3, c4 = st.columns(4)
+        c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("Frames processed", data["frames"])
-        c2.metric("Total detections", data["detections"])
-        c3.metric("Average confidence", f'{data["confidence"]:.1%}')
-        c4.metric("Processing FPS", f'{data["fps"]:.2f}')
+        c2.metric("Unique tracked objects", data["unique_tracked_objects"])
+        c3.metric("Frame detections total", data["frame_detections_total"])
+        c4.metric("Average confidence", f'{data["confidence"]:.1%}')
+        c5.metric("Processing FPS", f'{data["fps"]:.2f}')
 
         output_path = Path(data["output_path"])
 
@@ -439,23 +456,26 @@ elif mode == "Live Webcam":
         started = time.perf_counter()
 
         try:
-            result = model.predict(
-                source=image,
-                conf=live_confidence,
-                verbose=False,
-            )[0]
-
-            annotated = result.plot()
-
-            scores = []
-            class_names = []
-
-            if result.boxes is not None:
-                for box in result.boxes:
-                    scores.append(float(box.conf[0].item()))
-                    class_names.append(
-                        model.names[int(box.cls[0].item())]
-                    )
+            with MODEL_TRACK_LOCK:
+                result = model.track(
+                    source=image,
+                    persist=True,
+                    tracker=str(TRACKER_CONFIG),
+                    imgsz=960,
+                    conf=live_confidence,
+                    iou=0.50,
+                    agnostic_nms=True,
+                    max_det=1000,
+                    verbose=False,
+                )[0]
+            height, width = image.shape[:2]
+            detections = get_detections(
+                result, width=width, height=height, include_track_id=True
+            )
+            annotated = draw_detections(
+                image.copy(), detections, show_track_ids=True
+            )
+            scores = [item["confidence"] for item in detections]
 
             elapsed = time.perf_counter() - started
             current_fps = 1.0 / max(elapsed, 1e-9)
@@ -549,8 +569,7 @@ elif mode == "Live Webcam":
 
 st.divider()
 st.caption(
-    "Detection totals count bounding boxes across frames, not unique "
-    "physical products or actual shelf stock. Detection events do not "
-    "confirm shoplifting. The current model's supported classes depend "
-    "on the loaded model weights."
+    "Frame detections count box observations across frames; unique tracked "
+    "objects count assigned ByteTrack IDs. These counts do not represent "
+    "actual shelf stock or confirm shoplifting."
 )

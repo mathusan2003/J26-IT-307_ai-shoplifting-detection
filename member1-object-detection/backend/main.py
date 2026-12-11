@@ -1,12 +1,16 @@
-
+﻿
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
+import math
+import re
 
 import cv2
+import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -39,7 +43,7 @@ fuse_score: True
 
 MODEL_CONFIG = {
     "baseline": {
-        "label": "Retail baseline · 45 images",
+        "label": "Retail baseline Â· 45 images",
         "path": (
             PROJECT_ROOT / "runs" / "detect" / "runs" / "retail"
             / "baseline_clean" / "weights" / "best.pt"
@@ -48,7 +52,7 @@ MODEL_CONFIG = {
         "class_name": "Product",
     },
     "sku110k": {
-        "label": "SKU-110K · 1 epoch trial",
+        "label": "SKU-110K Â· 1 epoch trial",
         "path": PROJECT_ROOT / "models" / "sku110k_best.pt",
         "description": "Generic shelf-object detector; not product-type classification",
         "class_name": "object",
@@ -72,6 +76,13 @@ app.add_middleware(
 )
 
 _models: dict[str, YOLO] = {}
+_webcam_sessions: dict[tuple[str, str], dict] = {}
+_webcam_sessions_lock = threading.RLock()
+WEBCAM_SESSION_TTL_SECONDS = 15 * 60
+NON_MERCHANDISE_CLASSES = {
+    "person", "table", "tables", "dining table", "chair", "chairs",
+    "shelf", "shelves",
+}
 
 
 # --------------------------------------------------
@@ -110,6 +121,118 @@ def get_scores(prediction):
         return []
 
     return [float(box.conf[0].item()) for box in boxes]
+
+
+def validate_bbox(bbox, width: int, height: int):
+    """Clip an xyxy pixel box; return None if malformed or empty."""
+    if len(bbox) != 4 or width <= 0 or height <= 0:
+        return None
+    try:
+        x1, y1, x2, y2 = (float(value) for value in bbox)
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(value) for value in (x1, y1, x2, y2)):
+        return None
+    x1 = max(0, min(width, math.floor(x1)))
+    y1 = max(0, min(height, math.floor(y1)))
+    x2 = max(0, min(width, math.ceil(x2)))
+    y2 = max(0, min(height, math.ceil(y2)))
+    return [x1, y1, x2, y2] if x1 < x2 and y1 < y2 else None
+
+
+def get_detections(prediction, width: int, height: int, *, include_track_id=False):
+    """Serialize valid boxes, keeping box metadata and IDs aligned."""
+    boxes = prediction.boxes
+    if boxes is None:
+        return []
+    names = prediction.names or {}
+    detections = []
+    for index in range(len(boxes)):
+        bbox = validate_bbox(boxes.xyxy[index].tolist(), width, height)
+        if bbox is None:
+            continue
+        class_id = int(boxes.cls[index].item())
+        class_name = names.get(class_id, str(class_id))
+        if str(class_name).strip().casefold() in NON_MERCHANDISE_CLASSES:
+            continue
+        detection = {
+            "class_id": class_id,
+            "class": class_name,
+            "confidence": round(float(boxes.conf[index].item()), 4),
+            "bbox": bbox,
+        }
+        if include_track_id:
+            track_id = None
+            if boxes.id is not None:
+                try:
+                    track_id = int(boxes.id[index].item())
+                except (IndexError, TypeError, ValueError, AttributeError):
+                    pass
+            detection["track_id"] = track_id
+            detection["object_id"] = f"OBJ-{track_id:03d}" if track_id is not None else None
+        detections.append(detection)
+    return detections
+
+
+def draw_detections(image, detections, *, show_track_ids=False):
+    """Draw boxes and, only when available, the assigned tracking ID."""
+    image_width = image.shape[1]
+    for detection in detections:
+        x1, y1, x2, y2 = detection["bbox"]
+        cv2.rectangle(image, (x1, y1), (x2, y2), (55, 220, 160), 2)
+        track_id = detection.get("track_id") if show_track_ids else None
+        if track_id is None:
+            continue
+
+        label = detection.get("object_id") or f"ID {track_id}"
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        scale = 0.5
+        thickness = 1
+        (text_width, text_height), baseline = cv2.getTextSize(
+            label, font, scale, thickness
+        )
+        if x2 - x1 < text_width + 8 or y2 - y1 < text_height + baseline + 6:
+            continue
+        label_x = x1 + 2
+        label_y = y1 + text_height + baseline + 4
+        cv2.rectangle(
+            image,
+            (label_x, label_y - text_height - baseline - 4),
+            (min(image_width, label_x + text_width + 6), label_y + 2),
+            (20, 35, 32),
+            -1,
+        )
+        cv2.putText(
+            image, label, (label_x + 3, label_y - 2), font, scale,
+            (255, 255, 255), thickness, cv2.LINE_AA,
+        )
+    return image
+
+
+def get_webcam_model(model_key: str, session_id: str):
+    """Return a dedicated persistent tracker for one webcam session/model."""
+    if model_key not in MODEL_CONFIG:
+        raise HTTPException(status_code=400, detail="Unknown model selection")
+    path = MODEL_CONFIG[model_key]["path"]
+    if not path.is_file():
+        raise HTTPException(status_code=503, detail=f"Model weights not found: {path}")
+
+    now = time.monotonic()
+    with _webcam_sessions_lock:
+        expired = [
+            key for key, session in _webcam_sessions.items()
+            if now - session["last_seen"] > WEBCAM_SESSION_TTL_SECONDS
+        ]
+        for key in expired:
+            del _webcam_sessions[key]
+
+        key = (session_id, model_key)
+        session = _webcam_sessions.get(key)
+        if session is None:
+            session = {"model": YOLO(str(path)), "last_seen": now}
+            _webcam_sessions[key] = session
+        session["last_seen"] = now
+        return session["model"]
 
 
 # --------------------------------------------------
@@ -184,7 +307,10 @@ async def detect_image(
             verbose=False,
         )[0]
 
-        annotated = prediction.plot()
+        detections = get_detections(
+            prediction, width=int(image.shape[1]), height=int(image.shape[0])
+        )
+        annotated = draw_detections(image.copy(), detections)
 
         if not cv2.imwrite(str(output_path), annotated):
             raise HTTPException(
@@ -192,7 +318,7 @@ async def detect_image(
                 detail="Could not save annotated image",
             )
 
-        scores = get_scores(prediction)
+        scores = [item["confidence"] for item in detections]
 
         return {
             "job_id": job_id,
@@ -203,6 +329,7 @@ async def detect_image(
             "width": int(image.shape[1]),
             "height": int(image.shape[0]),
             "total_detections": len(scores),
+            "detections": detections,
             "average_confidence": (
                 sum(scores) / len(scores) if scores else 0.0
             ),
@@ -219,6 +346,82 @@ async def detect_image(
     finally:
         await file.close()
         input_path.unlink(missing_ok=True)
+
+
+@app.post("/api/detect/webcam")
+async def detect_webcam(
+    file: UploadFile = File(...),
+    model_key: str = Form("sku110k"),
+    confidence: float = Form(0.25),
+    session_id: str = Form(...),
+):
+    """Track one captured webcam frame within its browser session."""
+    validate_confidence(confidence)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", session_id):
+        raise HTTPException(status_code=400, detail="Invalid webcam session ID")
+    suffix = Path(file.filename or "webcam-frame.jpg").suffix.lower()
+    if suffix not in IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported webcam frame format")
+
+    try:
+        encoded = await file.read()
+        if not encoded:
+            raise HTTPException(status_code=400, detail="Webcam frame is empty")
+        image = cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            raise HTTPException(status_code=400, detail="Could not decode webcam frame")
+
+        model = get_webcam_model(model_key, session_id)
+        with _webcam_sessions_lock:
+            prediction = model.track(
+                source=image,
+                persist=True,
+                tracker=str(TRACKER_CONFIG),
+                imgsz=960,
+                conf=confidence,
+                iou=0.50,
+                agnostic_nms=True,
+                max_det=1000,
+                verbose=False,
+            )[0]
+
+        height, width = image.shape[:2]
+        detections = get_detections(
+            prediction, width=width, height=height, include_track_id=True
+        )
+        scores = [item["confidence"] for item in detections]
+        return {
+            "session_id": session_id,
+            "model_key": model_key,
+            "model_label": MODEL_CONFIG[model_key]["label"],
+            "width": width,
+            "height": height,
+            "total_detections": len(detections),
+            "unique_tracked_objects": len({
+                item["track_id"] for item in detections
+                if item["track_id"] is not None
+            }),
+            "average_confidence": sum(scores) / len(scores) if scores else 0.0,
+            "detections": detections,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Webcam detection failed: {exc}"
+        ) from exc
+    finally:
+        await file.close()
+
+
+@app.post("/api/detect/webcam/stop")
+async def stop_webcam(session_id: str = Form(...)):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", session_id):
+        raise HTTPException(status_code=400, detail="Invalid webcam session ID")
+    with _webcam_sessions_lock:
+        for key in [key for key in _webcam_sessions if key[0] == session_id]:
+            del _webcam_sessions[key]
+    return {"status": "stopped", "session_id": session_id}
 
 
 @app.get("/api/images/{job_id}")
@@ -335,63 +538,43 @@ async def detect_video(
                 prediction = model.track(
                     source=frame,
                     persist=True,
-                    tracker="bytetrack.yaml",
+                    tracker=str(TRACKER_CONFIG),
                     imgsz=960,
-                    conf=0.20,
+                    conf=confidence,
                     iou=0.50,
                     agnostic_nms=True,
                     max_det=1000,
                     verbose=False,
                 )[0]
-                writer.write(prediction.plot())
-
-                scores = get_scores(prediction)
-                count = len(scores)
+                frame_detections = get_detections(
+                    prediction, width=width, height=height,
+                    include_track_id=True,
+                )
+                scores = [item["confidence"] for item in frame_detections]
+                count = len(frame_detections)
                 current_frame_count = count
                 frame_detections_total += count
                 confidence_sum += sum(scores)
                 confidence_samples += count
                 frame_index += 1
 
-                tracked_objects = []
-                boxes = prediction.boxes
-                ids = (
-                    boxes.id.int().tolist()
-                    if boxes is not None and boxes.id is not None
-                    else [None] * count
-                )
-                xyxy = (
-                    boxes.xyxy.int().tolist()
-                    if boxes is not None and len(boxes) > 0
-                    else []
-                )
-                class_ids = (
-                    boxes.cls.int().tolist()
-                    if boxes is not None and len(boxes) > 0
-                    else []
-                )
-                names = prediction.names or {}
-
-                for index, score in enumerate(scores):
-                    track_id = ids[index] if index < len(ids) else None
-                    if track_id is not None:
-                        unique_track_ids.add(int(track_id))
-                        object_id = f"OBJ-{int(track_id):03d}"
-                    else:
-                        # Low-confidence/unmatched detections can temporarily have no ID.
-                        object_id = None
-
-                    class_id = class_ids[index] if index < len(class_ids) else None
-                    class_name = names.get(class_id, str(class_id)) if class_id is not None else MODEL_CONFIG[model_key]["class_name"]
-                    bbox = xyxy[index] if index < len(xyxy) else None
-
-                    tracked_objects.append({
-                        "object_id": object_id,
-                        "class_id": class_id,
-                        "class_name": class_name,
-                        "confidence": round(float(score), 4),
-                        "bbox": bbox,  # [x1, y1, x2, y2] pixel coordinates
-                    })
+                for detection in frame_detections:
+                    if detection["track_id"] is not None:
+                        unique_track_ids.add(detection["track_id"])
+                tracked_objects = [
+                    {
+                        "object_id": detection["object_id"],
+                        "track_id": detection["track_id"],
+                        "class_id": detection["class_id"],
+                        "class_name": detection["class"],
+                        "confidence": detection["confidence"],
+                        "bbox": detection["bbox"],
+                    }
+                    for detection in frame_detections
+                ]
+                writer.write(draw_detections(
+                    frame, frame_detections, show_track_ids=True
+                ))
 
                 elapsed = time.perf_counter() - started_frame
                 event_rows.append({
@@ -471,7 +654,18 @@ async def detect_video(
             ),
             "processing_fps": frame_index / max(elapsed_all, 1e-9),
             "duration_seconds": frame_index / fps,
-            "events": event_rows,
+            "events": [
+    {
+        "frame": event["frame"],
+        "timestamp_seconds": event["timestamp_seconds"],
+        "detections": event["detections"],
+        "tracked_objects": event["tracked_objects"],
+        "current_frame_count": event["current_frame_count"],
+        "average_confidence": event["average_confidence"],
+        "processing_fps": event["processing_fps"],
+    }
+    for event in event_rows
+],
             "video_url": f"/api/videos/{job_id}",
         }
 
@@ -506,3 +700,4 @@ def get_video(job_id: str):
         media_type="video/mp4",
         filename="annotated-output.mp4",
     )
+

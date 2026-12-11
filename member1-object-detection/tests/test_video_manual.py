@@ -1,25 +1,61 @@
-
+"""Frame sampling test using a fake capture and an injected detector."""
 import sys
+import unittest
 from pathlib import Path
 
-project_root = Path(__file__).resolve().parents[2]
-module_root = project_root / "member1-object-detection"
-sys.path.insert(0, str(module_root))
+MODULE_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(MODULE_ROOT))
+from src.detector import ObjectDetector  # noqa: E402
 
-from src.detector import ObjectDetector
 
-video_path = project_root / "data" / "sample" / "test_video.mp4"
-output_path = module_root / "outputs" / "video_detections.json"
+class VideoDetectorTests(unittest.TestCase):
+    def test_detect_video_samples_frames_and_releases_capture(self):
+        import tempfile
+        from unittest.mock import patch
 
-detector = ObjectDetector()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            video = root / "input.mp4"
+            video.write_bytes(b"fake video")
+            output = root / "out.json"
 
-results = detector.detect_video(
-    video_path=video_path,
-    output_path=output_path,
-    frame_step=30
-)
+            class Capture:
+                def __init__(self, _path):
+                    self.index = 0
+                    self.released = False
 
-print("Video detection test finished!")
-print("Frames processed:", len(results))
-print("Total detections:", sum(len(r["detections"]) for r in results))
-print("Output exists:", output_path.is_file())
+                def isOpened(self):
+                    return True
+
+                def read(self):
+                    if self.index == 5:
+                        return False, None
+                    frame = self.index
+                    self.index += 1
+                    return True, frame
+
+                def release(self):
+                    self.released = True
+
+            capture = Capture(video)
+            with patch("src.detector.cv2.VideoCapture", lambda _path: capture):
+                detector = ObjectDetector.__new__(ObjectDetector)
+                detector.detect_frame = lambda frame, frame_id: {
+                    "frame_id": frame_id, "detections": [{"class": "object"}]
+                }
+                results = detector.detect_video(video, output, frame_step=2)
+
+            self.assertEqual([item["frame_id"] for item in results], [0, 2, 4])
+            self.assertTrue(output.is_file())
+            self.assertTrue(capture.released)
+
+    def test_detect_video_rejects_zero_frame_step(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            video = root / "input.mp4"
+            video.write_bytes(b"placeholder")
+            detector = ObjectDetector.__new__(ObjectDetector)
+            with self.assertRaisesRegex(ValueError, "frame_step"):
+                detector.detect_video(video, root / "out.json", 0)

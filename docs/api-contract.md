@@ -10,14 +10,10 @@ Do not add, remove, or rename fields until the team has discussed the change and
 
 ```text
 VIDEO
+  ├─ MEMBER 1: PRODUCT/OBJECT DETECTION
+  └─ MEMBER 2: PERSON DETECTION AND TRACKING
   ↓
-MEMBER 1: OBJECT DETECTION
-  ↓
-DETECTION RESULTS
-  ↓
-MEMBER 2: PERSON TRACKING
-  ↓
-TRACKING RESULTS
+FRAME-ALIGNED RESULTS
   ↓
 MEMBER 3: BEHAVIOUR ANALYSIS
   ↓
@@ -31,7 +27,8 @@ FINAL RISK RESULT
 | From | To | Payload |
 | --- | --- | --- |
 | Video source | Member 1 | Frames from a video file or CCTV stream |
-| Member 1 | Member 2 | Detection result, one object per frame |
+| Video source | Member 2 | Person detections or a video for its own person detector |
+| Member 1 | Later analysis/integration | Product/object detections, one object per frame |
 | Member 2 | Member 3 | Tracking result, one object per frame |
 | Member 3 | Member 4 | Behaviour result, one object per person |
 | Member 4 | Later output layer | Risk result, one object per person |
@@ -50,16 +47,19 @@ FINAL RISK RESULT
 
 Producer: Member 1, `member1-object-detection/`.
 
-Consumer: Member 2.
+Consumer: Product-aware downstream analysis/integration. This is not the
+person-detection input consumed by Component 2.
 
-One object describes one frame.
+One object describes one frame. Component 1 is product/object-only: it does
+not emit person detections. Its detector's class names depend on the selected
+model and its labels; the SKU-110K model has only the generic class `object`.
 
 ```json
 {
   "frame_id": 100,
   "detections": [
     {
-      "class": "person",
+      "class": "object",
       "confidence": 0.92,
       "bbox": [100, 120, 250, 400]
     }
@@ -71,11 +71,22 @@ One object describes one frame.
 | --- | --- |
 | `frame_id` | Frame this result belongs to |
 | `detections` | Objects found in the frame. Empty array when nothing is found |
-| `class` | Detected class name. `person` is required for the rest of the pipeline |
+| `class` | Class reported by the selected product/object detector; SKU-110K reports `object` |
 | `confidence` | Detector confidence for this box |
 | `bbox` | Box in `[x_min, y_min, x_max, y_max]` pixels |
 
-Other class names may appear only after the team adds them to this contract. Member 2 uses `person` detections for tracking.
+This product/object stream is not input for Component 2's person tracker.
+Component 2's JSON pipeline filters for `class: "person"`; its video mode can
+run its own person detector. Proposed handoff: run both components on the same
+video, align the outputs by `frame_id` in integration, keep product detections
+as a separate stream, and send only person detections to Component 2. This
+avoids adding person detection to Component 1 or treating products as people.
+
+The FastAPI image response additionally includes a `detections` array with
+`class_id`, `class`, `confidence`, and `bbox`. Its video endpoint includes
+per-frame `tracked_objects` with a nullable `track_id`/`object_id`, plus
+`frame_detections_total` and `unique_tracked_objects`. These endpoint-specific
+fields do not change this frame-level JSON handoff shape.
 
 ## 2. Tracking results
 

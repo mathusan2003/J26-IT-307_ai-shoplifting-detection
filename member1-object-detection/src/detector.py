@@ -7,6 +7,10 @@ from ultralytics import YOLO
 
 
 MODEL_PATH = Path(__file__).resolve().parents[2] / "yolov8n.pt"
+NON_MERCHANDISE_CLASSES = {
+    "person", "table", "tables", "dining table", "chair", "chairs",
+    "shelf", "shelves",
+}
 
 
 class ObjectDetector:
@@ -33,8 +37,11 @@ class ObjectDetector:
 
         for box in result.boxes:
             class_id = int(box.cls[0].item())
+            class_name = self.model.names[class_id]
+            if str(class_name).strip().casefold() in NON_MERCHANDISE_CLASSES:
+                continue
             detections.append({
-                "class": self.model.names[class_id],
+                "class": class_name,
                 "confidence": round(float(box.conf[0].item()), 4),
                 "bbox": [
                     int(value)

@@ -39,7 +39,12 @@ export default function App() {
 
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
+  const overlayRef = useRef(null)
+  const webcamSessionRef = useRef(null)
+  const webcamRequestRef = useRef(null)
   const streamRef = useRef(null)
+  const cameraConfigRef = useRef({ modelKey, confidence })
+  cameraConfigRef.current = { modelKey, confidence }
 
   useEffect(() => {
     fetch(`${API}/api/models`)
@@ -158,20 +163,41 @@ export default function App() {
         await videoRef.current.play()
       }
 
+      webcamSessionRef.current = window.crypto?.randomUUID?.() ||
+        `webcam-${Date.now()}-${Math.random().toString(36).slice(2)}`
       setCameraResult(null)
+      drawWebcamOverlay([])
       setCameraOn(true)
     } catch (err) {
-      setError(
-        err.name === 'NotAllowedError'
-          ? 'Camera permission denied. Allow camera access in your browser.'
-          : `Could not start webcam: ${err.message}`
-      )
+      const messages = {
+        NotAllowedError: 'Camera permission denied. Allow camera access in your browser settings.',
+        NotFoundError: 'No camera was found. Connect a camera and try again.',
+        NotReadableError: 'The camera is busy or unavailable to this browser.',
+        OverconstrainedError: 'The camera cannot meet the requested video settings.',
+        SecurityError: 'Camera access requires localhost or a secure HTTPS page.'
+      }
+      setError(messages[err.name] || `Could not start webcam: ${err.message}`)
+      streamRef.current?.getTracks().forEach(track => track.stop())
+      streamRef.current = null
+      if (videoRef.current) videoRef.current.srcObject = null
     }
   }
 
   function stopWebcam() {
+    const sessionId = webcamSessionRef.current
+    webcamSessionRef.current = null
+    webcamRequestRef.current?.abort()
+    webcamRequestRef.current = null
     setCameraOn(false)
     setCameraBusy(false)
+    drawWebcamOverlay([])
+
+    if (sessionId) {
+      const form = new FormData()
+      form.append('session_id', sessionId)
+      fetch(`${API}/api/detect/webcam/stop`, { method: 'POST', body: form })
+        .catch(err => console.warn('Could not release webcam tracker:', err))
+    }
 
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(track => track.stop())
@@ -181,98 +207,159 @@ export default function App() {
     if (videoRef.current) videoRef.current.srcObject = null
   }
 
-  
-useEffect(() => {
-  if (!cameraOn) return
+  function drawWebcamOverlay(detections) {
+    const video = videoRef.current
+    const canvas = overlayRef.current
+    if (!canvas || !video) return
 
-  let cancelled = false
+    const width = video.videoWidth || canvas.width
+    const height = video.videoHeight || canvas.height
+    if (!width || !height) return
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    if (!context) return
+    context.clearRect(0, 0, width, height)
 
-  const sleep = ms =>
-    new Promise(resolve => setTimeout(resolve, ms))
+    for (const detection of detections || []) {
+      const [x1, y1, x2, y2] = detection.bbox
+      context.strokeStyle = '#37dca0'
+      context.lineWidth = Math.max(2, width / 600)
+      context.strokeRect(x1, y1, x2 - x1, y2 - y1)
 
-  async function detectFrames() {
-    while (!cancelled) {
-      try {
-        const video = videoRef.current
-        const canvas = canvasRef.current
-
-        if (
-          !video ||
-          !canvas ||
-          video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
-          video.videoWidth === 0
-        ) {
-          await sleep(250)
-          continue
-        }
-
-        canvas.width = video.videoWidth
-        canvas.height = video.videoHeight
-
-        const context = canvas.getContext('2d')
-        if (!context) throw new Error('Canvas is unavailable')
-
-        context.drawImage(video, 0, 0, canvas.width, canvas.height)
-
-        const blob = await new Promise(resolve =>
-          canvas.toBlob(resolve, 'image/jpeg', 0.9)
-        )
-
-        if (cancelled) break
-        if (!blob) throw new Error('Could not capture webcam frame')
-
-        const form = new FormData()
-        form.append('file', blob, 'webcam-frame.jpg')
-        form.append('model_key', modelKey)
-        form.append('confidence', String(confidence))
-
-        setCameraBusy(true)
-
-        const response = await fetch(`${API}/api/detect/image`, {
-          method: 'POST',
-          body: form
-        })
-
-        const data = await response.json()
-
-        if (!response.ok) {
-          throw new Error(data.detail || `Server error: ${response.status}`)
-        }
-
-        if (cancelled) break
-
-        setCameraResult({
-          ...data,
-          image_url: `${API}${data.image_url}?t=${Date.now()}`
-        })
-
-        setError('')
-      } catch (err) {
-        if (!cancelled) {
-          console.error('Webcam detection error:', err)
-          setError(`Webcam detection failed: ${err.message}`)
-        }
-        await sleep(1000)
-      } finally {
-        if (!cancelled) setCameraBusy(false)
-      }
-
-      // Process one frame at a time to avoid overloading the backend.
-      await sleep(700)
+      if (detection.track_id == null) continue
+      const label = `ID ${detection.track_id}`
+      const fontSize = Math.max(14, width / 65)
+      context.font = `600 ${fontSize}px sans-serif`
+      const labelWidth = context.measureText(label).width
+      const labelHeight = fontSize + 8
+      if (x2 - x1 < labelWidth + 12 || y2 - y1 < labelHeight) continue
+      const labelX = x1 + 2
+      const labelY = y1 + labelHeight
+      context.fillStyle = '#14231f'
+      context.fillRect(labelX, labelY - labelHeight, labelWidth + 10, labelHeight)
+      context.fillStyle = '#ffffff'
+      context.fillText(label, labelX + 5, labelY - 5)
     }
   }
 
-  detectFrames()
+  useEffect(() => {
+    if (!cameraOn) return
 
-  return () => {
-    cancelled = true
-  }
-}, [cameraOn, modelKey, confidence])
+    let cancelled = false
+    const controller = new AbortController()
+    webcamRequestRef.current = controller
+
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+    async function detectFrames() {
+      let waitingSince = Date.now()
+      while (!cancelled) {
+        try {
+          const video = videoRef.current
+          const canvas = canvasRef.current
+          const stream = streamRef.current
+
+          if (stream?.getVideoTracks().some(track => track.readyState === 'ended')) {
+            setError('The camera stream ended. Check the device connection and restart webcam detection.')
+            stopWebcam()
+            break
+          }
+          if (video?.error) throw new Error('The browser could not read the camera stream')
+
+          if (
+            !video ||
+            !canvas ||
+            video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+            video.videoWidth === 0
+          ) {
+            if (Date.now() - waitingSince > 10000) {
+              setError('The camera connected but did not provide readable frames. Restart webcam detection or check the device.')
+              stopWebcam()
+              break
+            }
+            await sleep(150)
+            continue
+          }
+
+          waitingSince = Date.now()
+          canvas.width = video.videoWidth
+          canvas.height = video.videoHeight
+
+          const context = canvas.getContext('2d')
+          if (!context) throw new Error('Canvas is unavailable')
+          context.drawImage(video, 0, 0, canvas.width, canvas.height)
+
+          const blob = await new Promise(resolve =>
+            canvas.toBlob(resolve, 'image/jpeg', 0.9)
+          )
+
+          if (cancelled) break
+          if (!blob) throw new Error('Could not capture webcam frame')
+
+          const form = new FormData()
+          form.append('file', blob, 'webcam-frame.jpg')
+          form.append('model_key', cameraConfigRef.current.modelKey)
+          form.append('confidence', String(cameraConfigRef.current.confidence))
+          form.append('session_id', webcamSessionRef.current || '')
+
+          setCameraBusy(true)
+          const response = await fetch(`${API}/api/detect/webcam`, {
+            method: 'POST',
+            body: form,
+            signal: controller.signal
+          })
+
+          let data
+          try {
+            data = await response.json()
+          } catch {
+            throw new Error(`Backend returned an unreadable response (${response.status})`)
+          }
+          if (!response.ok) {
+            throw new Error(data.detail || `Server error: ${response.status}`)
+          }
+          if (cancelled) break
+
+          drawWebcamOverlay(data.detections || [])
+          setCameraResult(data)
+          setError('')
+        } catch (err) {
+          if (err.name === 'AbortError') break
+          if (!cancelled) {
+            console.error('Webcam detection error:', err)
+            drawWebcamOverlay([])
+            setError(`Webcam detection failed: ${err.message}. Retrying…`)
+          }
+          await sleep(1000)
+        } finally {
+          if (!cancelled) setCameraBusy(false)
+        }
+
+        // Sequential frame uploads preserve order for persistent ByteTrack IDs.
+        await sleep(200)
+      }
+    }
+
+    detectFrames()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+      if (webcamRequestRef.current === controller) webcamRequestRef.current = null
+    }
+  }, [cameraOn])
 
 
   useEffect(() => {
     return () => {
       streamRef.current?.getTracks().forEach(track => track.stop())
+      if (webcamSessionRef.current) {
+        navigator.sendBeacon?.(
+          `${API}/api/detect/webcam/stop`,
+          new URLSearchParams({ session_id: webcamSessionRef.current })
+        )
+      }
     }
   }, [])
 
@@ -392,7 +479,7 @@ useEffect(() => {
             icon={ScanSearch}
             label="Detected objects"
             value={totalDetections != null ? totalDetections.toLocaleString() : '—'}
-            hint={result?.type === 'video' ? 'Boxes across video frames' : 'Objects in the latest result'}
+            hint={result?.type === 'video' ? 'Unique tracked objects' : 'Objects in the latest result'}
           />
           <MetricCard
             icon={ShieldCheck}
@@ -543,6 +630,7 @@ useEffect(() => {
               <div className="webcam-controls">
                 <div className="webcam-preview">
                   <video ref={videoRef} autoPlay muted playsInline />
+                  <canvas ref={overlayRef} className="webcam-overlay" aria-hidden="true" />
                   {!cameraOn && (
                     <div className="webcam-placeholder">
                       <Camera size={30} />
@@ -648,23 +736,14 @@ useEffect(() => {
                 </div>
               </>
             ) : mode === 'webcam' && cameraResult ? (
-              <>
-                <div className="result-preview">
-                  <div className="preview-overlay">
-                    <span className="live-dot" /> LATEST DETECTED FRAME
-                  </div>
-                  <img
-                    src={cameraResult.image_url}
-                    alt="Latest webcam detection"
-                    style={{ width: '100%', display: 'block', objectFit: 'contain', maxHeight: 420 }}
-                  />
-                </div>
-                <div className="result-summary">
-                  <p><b>Objects detected:</b> {cameraResult.total_detections}</p>
-                  <p><b>Average confidence:</b> {(cameraResult.average_confidence * 100).toFixed(1)}%</p>
-                  <p><b>Status:</b> {cameraOn ? 'Webcam running' : 'Webcam stopped'}</p>
-                </div>
-              </>
+              <div className="result-summary webcam-summary">
+                <p><b>Objects in current frame:</b> {cameraResult.total_detections}</p>
+                <p><b>Tracked IDs in frame:</b> {cameraResult.unique_tracked_objects}</p>
+                <p><b>Average confidence:</b> {(cameraResult.average_confidence * 100).toFixed(1)}%</p>
+                <p><b>Model:</b> {cameraResult.model_label}</p>
+                <p><b>Status:</b> {cameraOn ? (cameraBusy ? 'Processing frame' : 'Webcam running') : 'Webcam stopped'}</p>
+                <p className="webcam-feed-note">Live boxes and assigned IDs are overlaid on the camera preview.</p>
+              </div>
             ) : (
               <div className="empty-output">
                 <div className="empty-visual">
