@@ -21,7 +21,7 @@ function archLabel(model) {
 function optionLabel(model) {
   const state = model.compatible ? `person = class ${model.person_class_id}` : "incompatible";
   const size = model.size_mb != null ? `${model.size_mb} MB` : "size —";
-  return `${model.file} · ${archLabel(model)} · ${size} · ${state}`;
+  return `${model.display_name || model.file} · ${archLabel(model)} · ${size} · ${state}`;
 }
 
 export default function ModelSelector({ active, onSwitched }) {
