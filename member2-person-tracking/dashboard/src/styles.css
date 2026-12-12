@@ -207,3 +207,10 @@ footer { margin-top: 16px; }
 .analytics-system b { display: block; font-size: 13px; }
 .analytics-export { display: flex; gap: 12px; flex-wrap: wrap; font-size: 13px; }
 .analytics-export a { color: #2563eb; }
+
+.occupancy-strip { display: flex; gap: 8px; margin: 8px 0 10px; }
+.occupancy-strip div { flex: 1; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; text-align: center; }
+.occupancy-strip b { display: block; font-size: 24px; line-height: 1.1; color: #0f172a; }
+.occupancy-strip .occ-main { flex: 1.4; background: #f0f7ff; border-color: #bfdbfe; }
+.occupancy-strip .occ-main b { font-size: 34px; color: #16a34a; }
+.occupancy-strip small { font-size: 10px; letter-spacing: .04em; color: #64748b; }

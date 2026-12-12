@@ -46,15 +46,20 @@ def draw_alerts(frame: Any, alerts: Iterable[str]) -> Any:
 
 
 def draw_occupancy_hud(frame: Any, occupancy: Mapping[str, Any] | None, timestamp: str | None = None) -> Any:
+    """One-line HUD. Accepts the occupancy counter snapshot (inside_now/entered/left) or the old
+    frame-record occupancy (active_people/temporarily_lost)."""
     require_opencv()
     if occupancy is None:
         return frame
-    active = occupancy.get("active_people", occupancy.get("active_occupancy", 0))
-    lost = occupancy.get("temporarily_lost", 0)
-    text = f"People on camera now {active}  |  Lost {lost}"
+    if "inside_now" in occupancy:
+        text = (f"Inside {occupancy['inside_now']}  |  In {occupancy.get('entered', 0)}  |  "
+                f"Out {occupancy.get('left', 0)}  |  Lost {occupancy.get('lost_tracks', 0)}")
+    else:
+        active = occupancy.get("active_people", occupancy.get("active_occupancy", 0))
+        text = f"People on camera now {active}  |  Lost {occupancy.get('temporarily_lost', 0)}"
     if timestamp:
         text = f"{timestamp}  |  {text}"
-    cv2.rectangle(frame, (8, 8), (min(frame.shape[1] - 8, 520), 42), (0, 0, 0), -1)
+    cv2.rectangle(frame, (8, 8), (min(frame.shape[1] - 8, 620), 42), (0, 0, 0), -1)
     cv2.putText(frame, text, (16, 34), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
     return frame
 
