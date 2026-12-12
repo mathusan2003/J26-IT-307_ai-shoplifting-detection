@@ -13,19 +13,25 @@ from typing import Any
 SCALE_MULTIPLES = {
     "YOLOv8": {"n": (0.33, 0.25), "s": (0.33, 0.50), "m": (0.67, 0.75), "l": (1.00, 1.00), "x": (1.00, 1.25)},
     "YOLO11": {"n": (0.50, 0.25), "s": (0.50, 0.50), "m": (0.50, 1.00), "l": (1.00, 1.00), "x": (1.00, 1.50)},
+    # YOLO26 checkpoints record a 'scale' letter and an end-to-end (NMS-free) head instead of depth/width
+    # multiples, so they are identified separately below. Only the nano size is catalogued (the one verified).
+    "YOLO26": {"n": (0.50, 0.25)},
 }
 # Approximate published checkpoint sizes in MB (for display only; the local file size is always shown).
 APPROX_SIZE_MB = {
     ("YOLOv8", "n"): 6.2, ("YOLOv8", "s"): 21.5, ("YOLOv8", "m"): 49.7, ("YOLOv8", "l"): 83.7, ("YOLOv8", "x"): 130.5,
-    ("YOLO11", "n"): 5.4, ("YOLO11", "s"): 18.4, ("YOLO11", "m"): 38.8, ("YOLO11", "l"): 49.0, ("YOLO11", "x"): 109.3,
+    ("YOLO26", "n"): 5.3, ("YOLO11", "n"): 5.4, ("YOLO11", "s"): 18.4, ("YOLO11", "m"): 38.8, ("YOLO11", "l"): 49.0, ("YOLO11", "x"): 109.3,
 }
-FAMILY_BLOCK = {"YOLOv8": "C2f", "YOLO11": "C3k2"}
+FAMILY_BLOCK = {"YOLOv8": "C2f", "YOLO11": "C3k2"}  # YOLO26 also uses C3k2; it is told apart by its end-to-end head
 TOLERANCE = 0.005
 
 
 def identify_architecture(network: Any) -> tuple[str | None, str | None]:
     """Return (family, scale) from a loaded Ultralytics network, or (None, None) if not recognised."""
     yaml_cfg = getattr(network, "yaml", None) or {}
+    scale = yaml_cfg.get("scale")
+    if yaml_cfg.get("end2end") is True and scale in SCALE_MULTIPLES["YOLO26"]:
+        return "YOLO26", scale
     depth = yaml_cfg.get("depth_multiple")
     width = yaml_cfg.get("width_multiple")
     if depth is None or width is None:

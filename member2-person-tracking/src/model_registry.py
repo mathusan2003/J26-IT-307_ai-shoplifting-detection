@@ -19,7 +19,14 @@ APPROVED_PATTERNS = (
     "models/*.pt",
     "outputs/cam_group_experiment_20261207/runs/*/weights/*.pt",
     "outputs/ai_pseudo_audit_20261201/training/*/weights/*.pt",
+    "outputs/yolotunev1/weights/best.pt",
+    "outputs/combinefinev1/weights/best.pt",
 )
+# Friendly names for checkpoints whose file name (best.pt) is not self-describing.
+DISPLAY_NAMES = {
+    "outputs/yolotunev1/weights/best.pt": "YOLO26n \u2014 yolotunev1",
+    "outputs/combinefinev1/weights/best.pt": "YOLO26n \u2014 combinefinev1",
+}
 EXCLUDED_DIR_NAMES = {"backup", "quarantine", ".venv"}
 
 _CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
@@ -65,6 +72,7 @@ def describe_checkpoint(rel_path: str, root: Path = ROOT) -> dict[str, Any]:
     info: dict[str, Any] = {
         "id": rel_path,
         "file": path.name,
+        "display_name": DISPLAY_NAMES.get(rel_path, path.name),
         "path": rel_path,
         "size_bytes": stat.st_size,
         "size_mb": round(stat.st_size / 1024**2, 2),

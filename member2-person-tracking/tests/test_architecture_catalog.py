@@ -39,6 +39,11 @@ class IdentifyTests(unittest.TestCase):
     def test_yolo11_block_type_identifies_family(self):
         self.assertEqual(cat.identify_architecture(_Network(0.5, 0.5, [C3k2])), ("YOLO11", "s"))
 
+    def test_yolo26_is_identified_from_end2end_head_and_scale(self):
+        network = _Network(None, None, [C3k2])
+        network.yaml = {"scale": "n", "end2end": True}
+        self.assertEqual(cat.identify_architecture(network), ("YOLO26", "n"))
+
     def test_unknown_structure_is_not_guessed(self):
         self.assertEqual(cat.identify_architecture(_Network(0.33, 0.25, [])), (None, None))
         self.assertEqual(cat.identify_architecture(_Network(0.12, 0.34, [C2f])), ("YOLOv8", None))

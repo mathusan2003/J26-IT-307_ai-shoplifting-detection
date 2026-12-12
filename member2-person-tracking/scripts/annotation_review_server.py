@@ -200,7 +200,7 @@ button.active-tool { outline: 2px solid #e29a28; }
   </section>
   <section class="panel suggestions">
     <h2>Confirm AI suggestions</h2>
-    <p class="help">Bulk acceptance only includes unmatched predictions with confidence ≥ 0.50. Individual acceptance is your explicit confirmation, including for uncertain boxes. Reject or accept predictions one at a time; decisions are still saved separately.</p>
+    <p class="help">Bulk acceptance has been removed. Accept or reject each AI prediction individually after inspecting the image; decisions are still saved separately.</p>
     <div id="ai-prediction-list" class="suggestion-list"></div>
   </section>
   <div class="below">
@@ -397,13 +397,13 @@ function suggestedPredictionIndices() {
 function renderSuggestions() {
   const list = $("ai-prediction-list"); list.replaceChildren();
   const audit = state.current?.audit;
-  if (!audit) { $("high-count").textContent = "AI audit not available"; $("accept-high").disabled = true; return; }
+  const setHighCount = (text) => { const el = $("high-count"); if (el) el.textContent = text; };  // element removed with bulk accept
+  if (!audit) { setHighCount("AI audit not available"); return; }
   const matched = matchedPredictionIndices();
   const accepted = new Set(state.aiReviewState.accepted_indices);
   const rejected = new Set(state.aiReviewState.rejected_indices);
   const high = suggestedPredictionIndices();
-  $("high-count").textContent = `${high.length} unmatched high-confidence suggestions`;
-  $("accept-high").disabled = high.length === 0;
+  setHighCount(`${high.length} unmatched high-confidence suggestions`);
   audit.ai_predictions.forEach((prediction, index) => {
     const row = document.createElement("div");
     const isUncertain = prediction.confidence < HIGH_CONFIDENCE_THRESHOLD;
@@ -530,7 +530,6 @@ function moveToNextPending() {
 }
 $("status-filter").addEventListener("change",renderList); $("camera-filter").addEventListener("change",renderList); $("audit-filter").addEventListener("change",renderList);
 $("next-pending").addEventListener("click", moveToNextPending);
-$("accept-high").addEventListener("click", () => updateAIPrediction(null, "accept_many", suggestedPredictionIndices()));
 $("download-report").addEventListener("click",()=>{window.location.href="/api/report/download";});
 $("add-box").addEventListener("click",()=>{state.addMode=!state.addMode;$("add-box").classList.toggle("active-tool",state.addMode);showMessage(state.addMode?"Drag on the annotated image to draw a new person box.":"Box drawing cancelled.");});
 $("delete-box").addEventListener("click",()=>{if(state.selectedBox<0)return showMessage("Select a box first.",true);const boxes=parseLabels(currentLabelText());boxes.splice(state.selectedBox,1);state.selectedBox=-1;$("labels").value=formatLabels(boxes);drawEditor();});
@@ -747,6 +746,14 @@ class ReviewStore:
             raise ValueError(f"Unsupported review status: {status}")
         if len(reviewer) > 200 or len(notes) > 5000 or len(labels) > 100_000:
             raise ValueError("Reviewer, notes, or labels exceed the allowed length")
+        if status in {"APPROVED", "CORRECTED", "REJECTED"}:
+            # Provenance rule: a decision only counts as human-verified if a real person is named.
+            name = reviewer.strip()
+            if not name or re.search(r"\b(ai|batch|bulk|auto|automatic|model)\b", name, re.IGNORECASE):
+                raise ValueError(
+                    "Enter your real reviewer name before saving APPROVED, CORRECTED or REJECTED. "
+                    "Decisions without a human reviewer name are not accepted."
+                )
         validate_label_text(labels)
         candidate = self._package_path(self.samples[review_id]["label_copy"])
         candidate_text = _read_label_text(candidate)
@@ -825,6 +832,7 @@ class ReviewStore:
         if not isinstance(predictions, list):
             raise ValueError(f"AI predictions are invalid for {review_id}")
         if action == "accept_many":
+            raise ValueError("Bulk acceptance is disabled. Accept each AI box individually after inspecting the image.")
             indices = prediction_indices
             if not isinstance(indices, list) or not indices:
                 raise ValueError("There are no high-confidence suggestions to accept.")
@@ -929,88 +937,6 @@ class ReviewStore:
             else "AI prediction rejected; the sample decision remains unchanged."
         )
         return updated_labels, current_state, message
-
-    def bulk_accept_and_approve_pending(self, reviewer: str = "User-directed AI batch") -> dict[str, int]:
-        decisions = self._load_decisions()
-        audit = self._load_audit()
-        ai_states = self._load_ai_review_states()
-        pending_ids = [
-            review_id
-            for review_id in self.samples
-            if decisions.get(review_id, {}).get("status", "PENDING") == "PENDING"
-        ]
-        if not pending_ids:
-            return {"samples_approved": 0, "ai_boxes_added": 0, "already_decided_preserved": len(decisions)}
-
-        updated_decisions = dict(decisions)
-        total_added = 0
-        timestamp = __import__("datetime").datetime.now().astimezone().isoformat(timespec="seconds")
-        for review_id in pending_ids:
-            audit_record = audit.get(review_id)
-            if audit_record is None:
-                raise ValueError(f"No AI audit is available for {review_id}; no bulk approval was written")
-            sample = self.get_sample(review_id)
-            current_state = ai_states.get(review_id, {"accepted_indices": [], "rejected_indices": []})
-            accepted = set(current_state.get("accepted_indices", []))
-            rejected = set(current_state.get("rejected_indices", []))
-            matched = {
-                int(match["prediction_index"])
-                for match in audit_record.get("matches", [])
-                if isinstance(match, dict) and "prediction_index" in match
-            }
-            high_confidence = [
-                index
-                for index, prediction in enumerate(audit_record.get("ai_predictions", []))
-                if float(prediction.get("confidence", 0.0)) >= HIGH_CONFIDENCE_THRESHOLD
-                and index not in matched
-                and index not in accepted
-                and index not in rejected
-            ]
-            labels = sample["labels"]
-            if high_confidence:
-                labels, _, _ = self.review_ai_predictions(
-                    review_id,
-                    "accept_many",
-                    None,
-                    high_confidence,
-                    str(labels),
-                )
-                total_added += len(high_confidence)
-
-            candidate = self._package_path(self.samples[review_id]["label_copy"])
-            candidate_boxes = validate_label_text(_read_label_text(candidate))
-            corrected = validate_label_text(labels) != candidate_boxes
-            correction = self.corrections_dir / f"{review_id}.txt"
-            updated_decisions[review_id] = {
-                "status": "APPROVED",
-                "reviewer": reviewer,
-                "notes": (
-                    "Bulk-approved at the user's explicit request after accepting unmatched AI predictions "
-                    f"with confidence >= {HIGH_CONFIDENCE_THRESHOLD:.2f}. "
-                    "This sample was not individually visually verified."
-                ),
-                "updated_at": timestamp,
-                "corrected": corrected,
-                "label_file": (
-                    f"corrections/{review_id}.txt"
-                    if corrected or correction.is_file()
-                    else self.samples[review_id]["label_copy"]
-                ),
-                "bulk_ai_approved": True,
-                "bulk_ai_confidence_threshold": HIGH_CONFIDENCE_THRESHOLD,
-                "individual_visual_confirmation": False,
-            }
-
-        with self.lock:
-            self._atomic_write(
-                self.decisions_path,
-                json.dumps(updated_decisions, ensure_ascii=False, indent=2) + "\n",
-            )
-        return {
-            "samples_approved": len(pending_ids),
-            "ai_boxes_added": total_added,
-            "already_decided_preserved": len(decisions),
-        }
 
     @staticmethod
     def _format_label_rows(rows: list[list[float]]) -> str:
