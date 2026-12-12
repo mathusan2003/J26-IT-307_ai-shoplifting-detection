@@ -6,6 +6,9 @@ import ModelSelector from "./ModelSelector.jsx";
 import ComparisonPanel from "./ComparisonPanel.jsx";
 import AnalyticsPanel from "./AnalyticsPanel.jsx";
 import MetricLabel from "./MetricLabel.jsx";
+import CameraHealthPage from "./modes/CameraHealthPage.jsx";
+import AdminSettings from "./modes/AdminSettings.jsx";
+import ReportsPanel from "./modes/ReportsPanel.jsx";
 
 const NAV = [
   { label: "Dashboard", page: null },
@@ -15,8 +18,9 @@ const NAV = [
   { label: "Risk Assessment", page: null },
   { label: "Predictions", page: null },
   { label: "Alerts", page: "alerts" },
-  { label: "Reports", page: null },
-  { label: "Settings", page: null },
+  { label: "Camera Health", page: "camerahealth" },
+  { label: "Reports", page: "reports" },
+  { label: "Settings", page: "settings" },
 ];
 
 function displayZone(zone) {
@@ -72,7 +76,7 @@ function formatMb(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export default function App() {
+export default function App({ onLogout, role = "admin", authInfo = null, onAuthChanged, extraNav = [] } = {}) {
   const [state, setState] = useState(null);
   const [sources, setSources] = useState([]);
   const [streamKey, setStreamKey] = useState(0);
@@ -122,8 +126,13 @@ export default function App() {
   const lostNow = tracks.filter((track) => track.status === "temporarily_lost");
   const selected = state?.selected && state.selected.status !== "terminated" ? state.selected : active[0];
   const summary = state?.summary || { people_now: 0, active: 0, lost: 0 };
-  const peopleNow = Math.max(summary.people_now ?? 0, summary.detections_now ?? 0, active.length);
-  const zones = state?.zones || { Entrance: 0, "Inside Store": 0, Checkout: 0 };
+  // Occupancy is computed once, in the backend (src/occupancy.py). The dashboard only displays it.
+  const occupancy = state?.occupancy || {};
+  const peopleNow = occupancy.inside_now ?? 0;
+  const enteredTotal = occupancy.entered ?? 0;
+  const leftTotal = occupancy.left ?? 0;
+  const activeTracks = occupancy.active_tracks ?? active.length;
+  const lostTracks = occupancy.lost_tracks ?? lostNow.length;
   const momentEvents = (state?.events || []).filter((event) => event.time === videoTime);
   const sourceList = mergeSources(sources, state?.source);
   const currentRow = sourceList.find((item) => item.id === state?.source || item.file === state?.source);
@@ -146,8 +155,8 @@ export default function App() {
     occlusion_held: lostNow.length,
     zone_crossings_now: momentEvents.filter((event) => event.text?.includes("moved")).length,
     shelf_visits_now: active.filter((track) => track.shelf_visit).length,
-    entries_now: momentEvents.filter((event) => event.text?.includes("entered")).length,
-    exits_now: momentEvents.filter((event) => event.text?.includes("checkout") || event.text?.includes("exit")).length,
+    entries_now: momentEvents.filter((event) => event.text?.includes("entered camera view")).length,
+    exits_now: momentEvents.filter((event) => event.text?.includes("left camera view")).length,
     fps: state?.fps || 0,
   };
 
@@ -176,7 +185,7 @@ export default function App() {
           </div>
         </div>
         <nav>
-          {NAV.map((item) => {
+          {[...NAV, ...extraNav].map((item) => {
             const active = item.page && item.page === page;
             return (
               <button
@@ -195,7 +204,7 @@ export default function App() {
         <div className="side-foot">
           <span className="dot" /> System Status
           <small>All systems operational</small>
-          <button className="logout" type="button">Logout</button>
+          <button className="logout" type="button" onClick={() => onLogout && onLogout()}>Sign out</button>
         </div>
       </aside>
 
@@ -210,7 +219,18 @@ export default function App() {
           </div>
         </header>
 
-        {page === "alerts" ? (
+        {extraNav.find((item) => item.page === page) ? (
+          extraNav.find((item) => item.page === page).element
+        ) : page === "camerahealth" ? (
+          <CameraHealthPage />
+        ) : page === "reports" ? (
+          <section className="page admin-page">
+            <h1>REPORTS</h1>
+            <div className="card"><ReportsPanel /></div>
+          </section>
+        ) : page === "settings" ? (
+          <AdminSettings role={role} authInfo={authInfo} onAuthChanged={onAuthChanged} />
+        ) : page === "alerts" ? (
           <Alerts state={state} />
         ) : page === "behaviour" ? (
           <BehaviourAnalysis
@@ -296,6 +316,14 @@ export default function App() {
               {!state?.source && controlError && (
                 <div className="playback-strip"><span className="playback-error">{controlError}</span></div>
               )}
+              <div className="occupancy-strip" aria-label="Live occupancy">
+                <div className="occ-main"><b>{peopleNow}</b><small>PEOPLE INSIDE NOW</small></div>
+                <div><b>{enteredTotal}</b><small>ENTERED THIS SESSION</small></div>
+                <div><b>{leftTotal}</b><small>LEFT THIS SESSION</small></div>
+                <div><b>{activeTracks}</b><small>ACTIVE TRACKS</small></div>
+                <div><b className={lostTracks ? "warn" : ""}>{lostTracks}</b><small>LOST / OCCLUDED</small></div>
+                <div><b>{(state?.fps || 0).toFixed(1)}</b><small>FPS</small></div>
+              </div>
               <div className="video-wrap">
                 <img alt="Live tracking" src={`/stream.mjpg?k=${streamKey}`} />
                 <div className="badge">{state?.algorithm || "BYTETRACK_ACTIVE"}</div>
@@ -327,8 +355,8 @@ export default function App() {
                 </p>
                 <div className="eval-grid">
                   <div><small><MetricLabel metric="fps">FPS</MetricLabel></small><b className="ok">{(state?.fps || 0).toFixed(1)}</b></div>
-                  <div><small><MetricLabel metric="active_tracks">Active tracks</MetricLabel></small><b className="ok">{active.length}</b></div>
-                  <div><small><MetricLabel metric="lost_tracks">Lost tracks</MetricLabel></small><b className="warn">{lostNow.length}</b></div>
+                  <div><small><MetricLabel metric="active_tracks">Active tracks</MetricLabel></small><b className="ok">{activeTracks}</b></div>
+                  <div><small><MetricLabel metric="lost_tracks">Lost tracks</MetricLabel></small><b className="warn">{lostTracks}</b></div>
                   <div><small><MetricLabel metric="detections">Detections</MetricLabel></small><b>{summary.detections_now ?? 0}</b></div>
                   <div><small><MetricLabel metric="new_track_ids">New track IDs</MetricLabel></small><b>{diagnostics.new_track_ids ?? 0}</b></div>
                   <div><small><MetricLabel metric="track_restorations">Track restorations</MetricLabel></small><b>{diagnostics.restored_tracks ?? 0}</b></div>
@@ -341,15 +369,18 @@ export default function App() {
               <div className="card">
                 <h3>THIS CAMERA MOMENT</h3>
                 <div className="now-count">
-                  <small>People on camera now · {videoTime}</small>
+                  <small>People inside the camera view now · {videoTime}</small>
                   <b>{peopleNow}</b>
                 </div>
-                {summary.detections_now != null && (
-                  <p className="value-lead">Detected boxes {summary.detections_now} · tracked IDs {active.length}</p>
-                )}
+                <p className="value-lead">
+                  Counted from unique tracking IDs (detected boxes this frame: {summary.detections_now ?? 0}).
+                  A person hidden behind someone stays counted until they are confirmed to have left the view.
+                </p>
                 <ul className="summary">
-                  <li><span>Visible now</span><b className="ok">{peopleNow}</b></li>
-                  <li><span>Occluded / lost now</span><b className="warn">{lostNow.length}</b></li>
+                  <li><span>Visible now</span><b className="ok">{activeTracks}</b></li>
+                  <li><span>Occluded / lost now</span><b className="warn">{lostTracks}</b></li>
+                  <li><span>Entered this session</span><b>{enteredTotal}</b></li>
+                  <li><span>Left this session</span><b>{leftTotal}</b></li>
                   <li><span>Camera time</span><b>{videoTime}</b></li>
                 </ul>
               </div>
@@ -361,7 +392,7 @@ export default function App() {
                 <table>
                   <thead>
                     <tr>
-                      <th>ID</th><th>STATUS</th><th>VIDEO TIME</th><th>CURRENT ZONE</th>
+                      <th>ID</th><th>STATUS</th><th>VIDEO TIME</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -370,10 +401,9 @@ export default function App() {
                         <td style={{ color: track.color }}>{track.id}</td>
                         <td className={statusClass(track.status)}>{track.status === "active" ? "Active" : "Lost"}</td>
                         <td>{videoTime}</td>
-                        <td>{displayZone(track.zone)}</td>
                       </tr>
                     ))}
-                    {!tracks.length && <tr><td colSpan="4">Nobody in this camera moment.</td></tr>}
+                    {!tracks.length && <tr><td colSpan="3">Nobody in this camera moment.</td></tr>}
                   </tbody>
                 </table>
               </div>
@@ -400,14 +430,14 @@ export default function App() {
                 <span>Kalman + ByteTrack keep ID through gaps</span>
               </article>
               <article>
-                <small>Store data: zones, shelf, entry/exit, occupancy</small>
-                <b>{value.shelf_visits_now} shelf · {value.zone_crossings_now} zone</b>
-                <span>In {value.entries_now} · Out {value.exits_now} · Occ {value.people_now}</span>
+                <small>Camera-view occupancy (automatic)</small>
+                <b>{peopleNow} inside · {enteredTotal} in · {leftTotal} out</b>
+                <span>{value.shelf_visits_now} shelf visits · {value.zone_crossings_now} zone moves this moment</span>
               </article>
               <article>
                 <small>Reliable feed for behaviour analysis</small>
                 <b>Ready</b>
-                <span>IDs, paths, zones, occupancy → Component 3</span>
+                <span>IDs, paths, occupancy → Component 3</span>
               </article>
               <article>
                 <small>Automated CCTV, less manual watch</small>
@@ -419,18 +449,19 @@ export default function App() {
 
           <div className="metrics">
             <div className="card metric">
-              <h3>ZONE STATUS NOW</h3>
+              <h3>LIVE OCCUPANCY</h3>
               <div className="zone-row">
-                <div><small>ENTRY ZONE</small><b>{zones.Entrance}</b></div>
-                <div><small>INSIDE STORE</small><b className="ok">{zones["Inside Store"]}</b></div>
-                <div><small>EXIT ZONE</small><b>{zones.Checkout}</b></div>
+                <div><small>PEOPLE INSIDE NOW</small><b className="ok">{peopleNow}</b></div>
+                <div><small>ENTERED THIS SESSION</small><b>{enteredTotal}</b></div>
+                <div><small>LEFT THIS SESSION</small><b>{leftTotal}</b></div>
+                <div><small>ACTIVE TRACKS</small><b>{activeTracks}</b></div>
               </div>
             </div>
             <div className="card metric">
               <h3>THIS MOMENT</h3>
               <div className="zone-row">
-                <div><small>PEOPLE NOW</small><b className="ok">{peopleNow}</b></div>
-                <div><small>LOST NOW</small><b className="warn">{lostNow.length}</b></div>
+                <div><small>VISIBLE NOW</small><b className="ok">{activeTracks}</b></div>
+                <div><small>LOST NOW</small><b className="warn">{lostTracks}</b></div>
                 <div><small>CAMERA TIME</small><b>{videoTime}</b></div>
                 <div><small><MetricLabel metric="fps">FPS</MetricLabel></small><b className="ok">{(state?.fps || 0).toFixed(1)}</b></div>
               </div>
@@ -478,7 +509,7 @@ export default function App() {
                     <span>{event.text}</span>
                   </li>
                 ))}
-                {!momentEvents.length && <li>No new zone event in this frame.</li>}
+                {!momentEvents.length && <li>No new entry or exit event in this frame.</li>}
               </ul>
             </div>
           </div>

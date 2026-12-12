@@ -126,7 +126,7 @@ export default function AnalyticsPanel() {
   }
 
   const tracks = data?.tracks || [];
-  const zones = data?.zones || [];
+  const occ = data?.occupancy || {};
   const events = (data?.events || []).slice(0, 15);
   const gpu = system?.gpu_process;
   const whole = system?.gpu_whole;
@@ -213,19 +213,16 @@ export default function AnalyticsPanel() {
         Current setting: {appliedText}. {thresholdMsg ? `Last request: ${thresholdMsg}.` : ""} Changing it affects new detections only; the model is not reloaded.
       </p>
 
-      <h4 className="analytics-h">Zone occupancy</h4>
-      {zones.length ? (
-        <table className="comparison-table">
-          <thead><tr><th>Zone</th><th>Current</th><th>Peak</th></tr></thead>
-          <tbody>
-            {zones.map((z) => (
-              <tr key={z.zone}><td>{z.zone}</td><td>{z.current}</td><td>{z.peak}</td></tr>
-            ))}
-          </tbody>
-        </table>
-      ) : (
-        <p className="muted-small">No zone occupancy recorded yet.</p>
-      )}
+      <h4 className="analytics-h">Camera-view occupancy</h4>
+      <table className="comparison-table">
+        <thead><tr><th>Inside now</th><th>Peak inside</th><th>Entered</th><th>Left</th></tr></thead>
+        <tbody>
+          <tr><td>{occ.inside_now ?? 0}</td><td>{occ.peak_inside ?? 0}</td><td>{occ.entered ?? 0}</td><td>{occ.left ?? 0}</td></tr>
+        </tbody>
+      </table>
+      <p className="muted-small">
+        Counted automatically from tracking IDs: a person is counted once when they enter the camera view and removed only after they are confirmed to have left it (occlusion does not reduce the count).
+      </p>
 
       <h4 className="analytics-h">Event history</h4>
       {events.length ? (

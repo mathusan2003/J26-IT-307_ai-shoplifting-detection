@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 from typing import Optional
 
+from fastapi import Request  # module level: needed to resolve endpoint annotations
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent
@@ -27,7 +28,8 @@ class ThresholdIn(BaseModel):
     value: float
 
 
-def create_app(session=None):
+def create_app(session=None, data_dir=None, auth_enabled=True, seed_demo_accounts=False):
+    """auth_enabled=False disables the access-control middleware (tests and embedding only)."""
     from fastapi import FastAPI
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -45,10 +47,19 @@ def create_app(session=None):
         allow_headers=["*"],
     )
     live = session if session is not None else get_session()
+    from src.dashboard_api import BASIC_CONTROL_ACTIONS, allows, install, public_state
+    from src.live_session import DATA_DIR
+
+    if hasattr(live, "health_store"):  # the real live session (test fakes have no camera health)
+        install(app, live, Path(data_dir) if data_dir else DATA_DIR, auth_enabled=auth_enabled,
+                seed_demo_accounts=seed_demo_accounts)
 
     @app.get("/api/sources")
-    def sources():
-        return {"weights": str(live.weights), "videos": live.list_sources()}
+    def sources(request: Request):
+        payload = {"weights": str(live.weights), "videos": live.list_sources()}
+        if not allows(getattr(request.state, "role", "developer"), "admin"):
+            payload.pop("weights")  # model file paths are for administrators only
+        return payload
 
     @app.get("/api/state")
     def state():
@@ -65,11 +76,15 @@ def create_app(session=None):
         return payload.get("objects") or empty_object_state()
 
     @app.post("/api/control")
-    def control(payload: ControlIn):
+    def control(payload: ControlIn, request: Request):
         from fastapi.responses import JSONResponse
 
+        role = getattr(request.state, "role", "developer")
+        if not allows(role, "admin") and payload.action not in BASIC_CONTROL_ACTIONS:
+            return JSONResponse({"error": "Log in as admin to do that."}, status_code=401)
         try:
-            return live.control(payload.action, payload.source, payload.person_id, payload.quality)
+            result = live.control(payload.action, payload.source, payload.person_id, payload.quality)
+            return result if allows(role, "admin") else public_state(result)
         except ValueError as exc:  # for example a requested preview that does not exist
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -106,6 +121,8 @@ def create_app(session=None):
         limit = max(1, min(int(series_limit), 5000))
         data["series_total"] = len(data["confidence_series"])
         data["confidence_series"] = data["confidence_series"][-limit:]
+        if isinstance(data.get("occupancy"), dict) and "series" in data["occupancy"]:
+            data["occupancy"]["series"] = data["occupancy"]["series"][-limit:]
         return data
 
     @app.post("/api/threshold")
@@ -228,10 +245,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Component 2 tracking dashboard")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--no-demo-accounts", action="store_true", help="do not create local demo Admin/Developer accounts")
     args = parser.parse_args()
     import uvicorn
+    from src.dashboard_api import is_loopback
 
-    uvicorn.run(create_app(), host=args.host, port=args.port, log_level="info")
+    local_only = is_loopback(args.host) or args.host == "localhost"
+    app = create_app(seed_demo_accounts=local_only and not args.no_demo_accounts)
+    pending = app.state.auth.must_change_roles() if hasattr(app.state, "auth") else []
+    if not local_only and pending:
+        raise SystemExit(f"Refusing to listen on {args.host}: the {', '.join(pending)} account(s) still have their initial demo password. Start on 127.0.0.1, sign in, change the passwords (Settings > Access), then restart.")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 
 if __name__ == "__main__":

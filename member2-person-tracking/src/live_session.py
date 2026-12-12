@@ -1,6 +1,7 @@
 """Live tracking session for the Component 2 React dashboard."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections import defaultdict, deque
@@ -25,13 +26,17 @@ from .live_eval import LiveTrackingDiagnostics
 from .pipeline import DEFAULT_CONFIG, load_tracker_settings, make_tracker
 from .scenario_catalog import SKIP_TOKENS, catalogue_videos, classify_video
 from .tracking_outcomes import TrackingOutcomes, format_timestamp, is_shelf_zone
-from .visualize import colour_for_id, draw_alerts, draw_occupancy_hud, draw_tracks, draw_zones, require_opencv, zone_caption
+from .occupancy import OccupancyCounter
+from .camera_health import CameraHealthMonitor, HealthEventStore, load_config as load_health_config
+from .visitor_history import VisitorHistory
+from .visualize import colour_for_id, draw_alerts, draw_occupancy_hud, draw_tracks, require_opencv
 from .zone_analytics import ZoneAnalytics
 from .zone_stability import LIVE_DEBOUNCE_FRAMES
 from .video_previews import QUALITY_LABELS, VIEWING_NOTE, source_options, summary_for_listing
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ZONES = ROOT / "configs" / "zones.json"
+DATA_DIR = Path(os.environ.get("SHOP_DATA_DIR") or ROOT / "outputs" / "dashboard_data")  # runtime data: visitor totals, camera health
 DEFAULT_MODEL = "models/yolov8n.pt"  # dashboard default (approved by the user, 2026-12-08)
 DEFAULT_WEIGHTS = ROOT / DEFAULT_MODEL
 WEBCAM_SOURCE_ID = "webcam"
@@ -146,6 +151,10 @@ class LiveSession:
         self.tracker = make_tracker(settings)
         self.analytics = ZoneAnalytics(DEFAULT_ZONES, debounce_frames=LIVE_DEBOUNCE_FRAMES)
         self.outcomes: TrackingOutcomes | None = None
+        self.occupancy = OccupancyCounter()  # automatic camera-view occupancy (no entry/exit zones)
+        self.visitors = VisitorHistory(DATA_DIR / "visitors.json")  # per-day totals for the shop-owner reports
+        self.health_store = HealthEventStore(DATA_DIR / "camera_health")
+        self.health_monitors: dict[str, CameraHealthMonitor] = {}
         self.jpeg: bytes = b""
         self.behaviour_jpeg: bytes = b""
         self.objects_jpeg: bytes = b""
@@ -198,7 +207,7 @@ class LiveSession:
                 "completed": 0,
                 "lost": 0,
             },
-            "zones": {"Entrance": 0, "Inside Store": 0, "Checkout": 0},
+            "occupancy": OccupancyCounter(camera_id=self.camera_id).snapshot(),
             "occupancy_by_zone": {},
             "tracks": [],
             "events": [],
@@ -295,6 +304,50 @@ class LiveSession:
 
     def _source_name(self) -> str | None:
         return source_label(self.source)
+
+    def _camera_label(self) -> str:
+        if self._is_webcam():
+            return "Live webcam"
+        if isinstance(self.source, Path):
+            return classify_video(self.source)[1]
+        return "Camera"
+
+    def health_monitor(self) -> CameraHealthMonitor | None:
+        """Camera-health monitor for the camera currently being processed (None when no source)."""
+        name = self._source_name()
+        if not name:
+            return None
+        monitor = self.health_monitors.get(name)
+        if monitor is None:
+            monitor = CameraHealthMonitor(name, self._camera_label(), load_health_config(DATA_DIR / "camera_health_settings.json"),
+                                          store=self.health_store)
+            self.health_monitors[name] = monitor
+        return monitor
+
+    def camera_health_status(self) -> dict[str, Any]:
+        monitor = self.health_monitor()
+        if monitor is None:
+            return {"camera_id": None, "status": "idle", "message": "No camera selected", "active_events": []}
+        status = monitor.status()
+        if self.paused or self.source is None:
+            status = dict(status, monitoring=False)
+        else:
+            status = dict(status, monitoring=True)
+        return status
+
+    def apply_health_settings(self) -> None:
+        """Reload saved thresholds into the running monitors (after an admin changed them)."""
+        cfg = load_health_config(DATA_DIR / "camera_health_settings.json")
+        for monitor in self.health_monitors.values():
+            monitor.config = cfg
+
+    def _observe_health(self, frame: Any) -> None:
+        try:  # camera health must never stop tracking
+            monitor = self.health_monitor()
+            if monitor is not None:
+                monitor.observe_frame(frame)
+        except Exception as exc:  # noqa: BLE001
+            self.history_error = self.history_error or f"camera health: {type(exc).__name__}: {exc}"
 
     def _open_capture(self):
         if self._is_webcam():
@@ -408,9 +461,10 @@ class LiveSession:
         self._last_frame = frame
         height, width = frame.shape[:2]
         self.tracker.set_frame_size(width, height)
+        self.occupancy.set_frame_size(width, height)
         self.analytics.configure_frame_size(width, height)
         self.behaviour.set_zones(self.analytics.zones)
-        canvas = draw_zones(frame, self.analytics)
+        canvas = frame
         prompt = "Live webcam — press Resume Tracking" if self._is_webcam() else "Press Resume Tracking"
         self.cv2.putText(canvas, prompt, (16, 70), self.cv2.FONT_HERSHEY_SIMPLEX, 0.8, (40, 180, 255), 2)
         ok_jpg, encoded = self.cv2.imencode(".jpg", canvas, [int(self.cv2.IMWRITE_JPEG_QUALITY), 70])
@@ -426,6 +480,8 @@ class LiveSession:
         self.analytics = ZoneAnalytics(DEFAULT_ZONES, debounce_frames=LIVE_DEBOUNCE_FRAMES)
         self.outcomes = TrackingOutcomes(fps=self.fps_hint, max_missed_frames=self.tracker.max_missed_frames,
                                          analytics=self.analytics)
+        self.occupancy.reset(camera_id=self.camera_id)
+        self.health_monitors.clear()  # a new source/session learns its own normal view
         self.frame_index = 0
         self.events.clear()
         self.history = AnalyticsHistory()
@@ -593,6 +649,7 @@ class LiveSession:
             else:
                 payload["status"] = "playing"
             payload["objects"] = dict(self._last_objects)
+            payload["camera_health"] = self.camera_health_status()
             payload["model"] = self._model_payload()
             payload["pipeline"] = self._pipeline_status(
                 int((payload.get("summary") or {}).get("active") or 0),
@@ -647,7 +704,6 @@ class LiveSession:
         if frame is None:
             return
         canvas = frame.copy()
-        canvas = draw_zones(canvas, self.analytics)
         self.cv2.putText(canvas, text[:64], (16, 70), self.cv2.FONT_HERSHEY_SIMPLEX, 0.7, (40, 180, 255), 2)
         ok_jpg, encoded = self.cv2.imencode(".jpg", canvas, [int(self.cv2.IMWRITE_JPEG_QUALITY), 70])
         if ok_jpg:
@@ -695,6 +751,7 @@ class LiveSession:
                 width = int(capture.get(self.cv2.CAP_PROP_FRAME_WIDTH) or 1280)
                 height = int(capture.get(self.cv2.CAP_PROP_FRAME_HEIGHT) or 720)
                 self.tracker.set_frame_size(width, height)
+                self.occupancy.set_frame_size(width, height)
                 self.analytics.configure_frame_size(width, height)
                 self.behaviour.set_zones(self.analytics.zones)
                 if self.outcomes is None:
@@ -708,7 +765,7 @@ class LiveSession:
                     ok, frame = capture.read()
                     if ok and frame is not None:
                         self._last_frame = frame
-                        canvas = draw_zones(frame, self.analytics)
+                        canvas = frame
                         self.cv2.putText(
                             canvas,
                             "Live webcam — press Resume Tracking",
@@ -736,6 +793,9 @@ class LiveSession:
                 ok, frame = capture.read()
                 if not ok:
                     if self._is_webcam():
+                        monitor = self.health_monitor()
+                        if monitor is not None:
+                            monitor.observe_read_failure()
                         time.sleep(0.05)
                         continue
                     capture.release()
@@ -746,8 +806,13 @@ class LiveSession:
                     self.frame_index = 0
                     self._clock_origin = time.perf_counter()
                     self.behaviour.reset(self.analytics.zones)
+                    self.occupancy.reset()  # the clip restarts, so people are counted afresh
+                    monitor = self.health_monitor()
+                    if monitor is not None:
+                        monitor.reset_baseline()  # a looped clip jumps back to its first frame
                     continue
                 self._last_frame = frame
+                self._observe_health(frame)
                 raw = frame.copy()
                 detect_started = time.perf_counter()
                 with self._detect_lock:  # a model switch waits here, so two detectors never run together
@@ -759,22 +824,16 @@ class LiveSession:
                 self.tracker.update(detections)
                 records = self.tracker.status_records()
                 frame_record = self.outcomes.observe(self.frame_index, records) if self.outcomes else None
-                labels = {}
-                for track in records:
-                    caption = zone_caption(self.analytics, track.get("zone") if frame_record is None else None)
-                    person = None
-                    if frame_record:
-                        person = next((row for row in frame_record["people"] if row["person_id"] == track["person_id"]), None)
-                        caption = zone_caption(self.analytics, person["zone"] if person else None)
-                    if caption:
-                        labels[int(track["person_id"])] = caption
-                canvas = draw_zones(frame, self.analytics)
-                canvas = draw_tracks(canvas, records, trails, 48, labels)
+                occupancy_time = (
+                    time.perf_counter() - self._clock_origin
+                    if self._is_webcam()
+                    else self.frame_index / max(self.fps_hint, 1e-6)
+                )
+                occupancy_events = self.occupancy.update(occupancy_time, records, self.tracker.handover_ids)
+                self._push_occupancy_events(occupancy_events, frame_record, occupancy_time)
+                occupancy = self.occupancy.snapshot()
+                canvas = draw_tracks(frame, records, trails, 48, {})
                 canvas = self._draw_untracked_detections(canvas, detections, records)
-                occupancy = frame_record["occupancy"] if frame_record else {
-                    "active_people": sum(1 for track in records if track["status"] == "active"),
-                    "temporarily_lost": sum(1 for track in records if track["status"] == "temporarily_lost"),
-                }
                 timestamp = frame_record["timestamp"] if frame_record else format_timestamp(self.frame_index / self.fps_hint)
                 canvas = draw_occupancy_hud(canvas, occupancy, timestamp)
                 alerts = []
@@ -839,6 +898,7 @@ class LiveSession:
                             frame_record["occupancy"]["by_zone"] if frame_record else None,
                             {int(row["person_id"]): row.get("zone") for row in frame_record["people"]}
                             if frame_record else None,
+                            occupancy_counts=occupancy,
                         )
                     except Exception as exc:
                         self.history_error = f"{type(exc).__name__}: {exc}"
@@ -952,10 +1012,20 @@ class LiveSession:
                         "time": stamp,
                         "text": f"ID {pid} moved {origin} → {dest}",
                     })
-            if history.get("ingress") and history["ingress"]["frame_id"] == frame_record["frame_id"]:
-                self.events.appendleft({"time": stamp, "text": f"ID {pid} entered store"})
-            if history.get("egress") and history["egress"]["frame_id"] == frame_record["frame_id"]:
-                self.events.appendleft({"time": stamp, "text": f"ID {pid} reached checkout / exit"})
+
+    def _push_occupancy_events(self, occupancy_events: list[dict[str, Any]], frame_record: dict[str, Any] | None,
+                               time_s: float) -> None:
+        """Camera-view entries and exits from the occupancy counter (the old zone events are gone)."""
+        stamp = frame_record["timestamp"] if frame_record else format_timestamp(self.frame_index / self.fps_hint)
+        for event in occupancy_events:
+            pid = event["track_id"]
+            if event["type"] == "enter":
+                self.events.appendleft({"time": stamp, "text": f"ID {pid} entered camera view"})
+                self.visitors.record_enter()
+            elif event["type"] == "exit":
+                self.events.appendleft({"time": stamp, "text": f"ID {pid} left camera view"})
+                self.visitors.record_exit()
+        self.visitors.observe_inside(self.occupancy.entered - self.occupancy.left)
 
     def _draw_untracked_detections(self, frame: Any, detections: list[dict[str, Any]], records: list[dict[str, Any]]) -> Any:
         from .utils import iou as box_iou
@@ -1064,6 +1134,7 @@ class LiveSession:
         lost = [row for row in people if row["status"] == "temporarily_lost"]
         stamp = frame_record["timestamp"] if frame_record else format_timestamp(self.frame_index / self.fps_hint)
         moment_events = [event for event in self.events if event.get("time") == stamp]
+        occupancy = self.occupancy.snapshot()
         by_zone = frame_record["occupancy"]["by_zone"] if frame_record else {}
         tracks = []
         for row in people:
@@ -1116,29 +1187,25 @@ class LiveSession:
             "frame_id": self.frame_index,
             "timestamp": stamp,
             "summary": {
-                "people_now": len(active),
+                "people_now": occupancy["inside_now"],   # unique tracked people inside the camera view
                 "detections_now": detections_now,
                 "active": len(active),
                 "lost": len(lost),
             },
-            "zones": {
-                "Entrance": int(by_zone.get("Entrance", 0)),
-                "Inside Store": len(active),
-                "Checkout": int(by_zone.get("Checkout", 0)),
-            },
+            "occupancy": occupancy,
             "occupancy_by_zone": by_zone,
             "tracks": tracks,
             "events": moment_events,
             "selected": selected,
             "value": {
-                "people_now": len(active),
+                "people_now": occupancy["inside_now"],
                 "persistent_ids": [int(row["person_id"]) for row in active],
                 "trajectory_points": sum(len(trails.get(int(row["person_id"]), [])) for row in active),
                 "occlusion_held": len(lost),
                 "zone_crossings_now": sum(1 for event in moment_events if "moved" in event.get("text", "")),
                 "shelf_visits_now": sum(1 for row in active if is_shelf_zone(row.get("zone"))),
-                "entries_now": sum(1 for event in moment_events if "entered" in event.get("text", "")),
-                "exits_now": sum(1 for event in moment_events if "checkout" in event.get("text", "") or "exit" in event.get("text", "")),
+                "entries_now": sum(1 for event in moment_events if "entered camera view" in event.get("text", "")),
+                "exits_now": sum(1 for event in moment_events if "left camera view" in event.get("text", "")),
                 "fps": round(self.fps, 1),
             },
             "behaviour": behaviour_state if behaviour_state is not None else empty_behaviour_state(),

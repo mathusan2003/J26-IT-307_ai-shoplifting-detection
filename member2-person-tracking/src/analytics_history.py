@@ -11,7 +11,9 @@ Calculations
 - Confidence history: per frame, the count and the mean/min/max of detection confidences that the
   detector returned for that frame (after the detector threshold was applied).
 - Confidence distribution: all confidences seen, counted into 10 bins over [0, 1].
-- Zone occupancy: current count per zone from the latest frame, and the peak count seen.
+- Zone occupancy: current count per zone from the latest frame, and the peak count seen (per-zone dwell
+  data only; it is not used for people counting).
+- Camera-view occupancy: people inside now / peak / entered / left, from the tracking-based occupancy counter.
 """
 from __future__ import annotations
 
@@ -50,6 +52,9 @@ class AnalyticsHistory:
         self.confidence_total = 0
         self.zones_current: dict[str, int] = {}
         self.zones_peak: dict[str, int] = {}
+        self.occ_current = {"inside_now": 0, "entered": 0, "left": 0}
+        self.occ_peak = 0
+        self.occ_series: deque[dict[str, Any]] = deque(maxlen=MAX_FRAME_SERIES)
 
     def observe(
         self,
@@ -59,6 +64,7 @@ class AnalyticsHistory:
         records: Iterable[Mapping[str, Any]],
         occupancy: Mapping[str, int] | None = None,
         zone_by_id: Mapping[int, str | None] | None = None,
+        occupancy_counts: Mapping[str, Any] | None = None,
     ) -> None:
         self.frames += 1
         if self.first_time_s is None:
@@ -98,6 +104,12 @@ class AnalyticsHistory:
             if zone and zone not in track["zones"]:
                 track["zones"].append(zone)
 
+        if occupancy_counts is not None:
+            inside = int(occupancy_counts.get("inside_now", 0))
+            self.occ_current = {"inside_now": inside, "entered": int(occupancy_counts.get("entered", 0)),
+                                "left": int(occupancy_counts.get("left", 0))}
+            self.occ_peak = max(self.occ_peak, inside)
+            self.occ_series.append({"time_s": round(time_s, 3), **self.occ_current})
         occ = dict(occupancy or {})
         self.zones_current = occ
         for zone, count in occ.items():
@@ -139,6 +151,7 @@ class AnalyticsHistory:
             "confidence_distribution": self.confidence_distribution(),
             "confidence_total": self.confidence_total,
             "zones": self.zone_rows(),
+            "occupancy": {**self.occ_current, "peak_inside": self.occ_peak, "series": list(self.occ_series)},
         }
 
 
@@ -199,9 +212,9 @@ def analytics_pdf(report: Mapping[str, Any]) -> bytes:
         pdf.savefig(fig)
         plt.close(fig)
 
-        # Page 2: track table and zone occupancy
+        # Page 2: track table and camera-view occupancy
         fig = plt.figure(figsize=(8.27, 11.69))
-        fig.text(0.07, 0.95, "Tracks and zone occupancy", fontsize=14, weight="bold")
+        fig.text(0.07, 0.95, "Tracks and camera-view occupancy", fontsize=14, weight="bold")
         table_rows = [[t["person_id"], t["first_seen_s"], t["last_seen_s"], t["duration_s"], t["frames_seen"], t["zones"] or "—"]
                       for t in tracks[:45]] or [["—", "—", "—", "—", "—", "No tracks recorded"]]
         table = fig.add_axes([0.05, 0.45, 0.9, 0.45])
@@ -211,11 +224,11 @@ def analytics_pdf(report: Mapping[str, Any]) -> bytes:
                            loc="upper center")
         grid.auto_set_font_size(False)
         grid.set_fontsize(7)
-        zones = report.get("zones") or []
-        zone_rows = [[z["zone"], z["current"], z["peak"]] for z in zones] or [["No zones", "—", "—"]]
+        occ = report.get("occupancy") or {}
+        occ_rows = [[occ.get("inside_now", 0), occ.get("peak_inside", 0), occ.get("entered", 0), occ.get("left", 0)]]
         zone_table = fig.add_axes([0.05, 0.12, 0.9, 0.25])
         zone_table.axis("off")
-        zgrid = zone_table.table(cellText=zone_rows, colLabels=["Zone", "Current people", "Peak people"], loc="upper center")
+        zgrid = zone_table.table(cellText=occ_rows, colLabels=["People inside now", "Peak inside", "Entered", "Left"], loc="upper center")
         zgrid.auto_set_font_size(False)
         zgrid.set_fontsize(8)
         pdf.savefig(fig)
