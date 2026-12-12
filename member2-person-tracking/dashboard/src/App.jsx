@@ -76,7 +76,7 @@ function formatMb(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export default function App({ onLogout, role = "admin", authInfo = null, onAuthChanged } = {}) {
+export default function App({ onLogout, role = "admin", authInfo = null, onAuthChanged, extraNav = [] } = {}) {
   const [state, setState] = useState(null);
   const [sources, setSources] = useState([]);
   const [streamKey, setStreamKey] = useState(0);
@@ -185,7 +185,7 @@ export default function App({ onLogout, role = "admin", authInfo = null, onAuthC
           </div>
         </div>
         <nav>
-          {NAV.map((item) => {
+          {[...NAV, ...extraNav].map((item) => {
             const active = item.page && item.page === page;
             return (
               <button
@@ -219,7 +219,9 @@ export default function App({ onLogout, role = "admin", authInfo = null, onAuthC
           </div>
         </header>
 
-        {page === "camerahealth" ? (
+        {extraNav.find((item) => item.page === page) ? (
+          extraNav.find((item) => item.page === page).element
+        ) : page === "camerahealth" ? (
           <CameraHealthPage />
         ) : page === "reports" ? (
           <section className="page admin-page">

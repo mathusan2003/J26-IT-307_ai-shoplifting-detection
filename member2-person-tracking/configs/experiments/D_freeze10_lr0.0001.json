@@ -1,0 +1,22 @@
+{
+  "name": "D_freeze10_lr0.0001",
+  "data": "C:/Dataset/Combined/combinefinev1/data.yaml",
+  "start_weights": "outputs/yolotunev1/weights/best.pt",
+  "epochs": 15,
+  "imgsz": 640,
+  "batch": 8,
+  "workers": 2,
+  "seed": 0,
+  "deterministic": true,
+  "optimizer": "AdamW",
+  "lrf": 0.1,
+  "warmup_epochs": 1,
+  "patience": 8,
+  "close_mosaic": 3,
+  "amp": true,
+  "device": 0,
+  "cache": false,
+  "lr0": 0.0001,
+  "freeze": 10,
+  "description": "First 10 layers frozen and learning rate 0.0001."
+}

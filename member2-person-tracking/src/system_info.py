@@ -236,9 +236,9 @@ def tracking_info() -> dict[str, Any]:
 # ---------------------------------------------------------------------------- evaluation
 EVAL_FILES = [
     # (model, split, relative path, trust label)
-    ("yolotunev1", "CrowdHuman held-out test", "outputs/yolotunev1/eval_test.json", "Human-annotated public dataset (CrowdHuman). Not this project's cameras."),
+    ("yolotunev1", "CrowdHuman held-out test", "outputs/yolotunev1/eval_test.json", "Human-annotated public dataset (CrowdHuman)."),
     ("yolotunev1", "CrowdHuman validation", "outputs/yolotunev1/eval_val.json", "Human-annotated; also used to choose the best epoch."),
-    ("combinefinev1", "CrowdHuman held-out test", "outputs/combinefinev1/eval_crowdhuman_test.json", "Human-annotated public dataset (CrowdHuman). Not this project's cameras."),
+    ("combinefinev1", "CrowdHuman held-out test", "outputs/combinefinev1/eval_crowdhuman_test.json", "Human-annotated public dataset (CrowdHuman)."),
     ("yolotunev1", "Project test (46 images)", "outputs/yolotunev1/eval_project_test.json", "USER-ATTESTED AI pseudo-labels, not human-verified. Not accuracy."),
     ("combinefinev1", "Project test (46 images)", "outputs/combinefinev1/eval_project_test.json", "USER-ATTESTED AI pseudo-labels, not human-verified. Not accuracy."),
 ]

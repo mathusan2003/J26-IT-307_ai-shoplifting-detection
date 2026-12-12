@@ -79,7 +79,15 @@ export default function Root() {
       <div className="mode-content">
         {mode === "basic" && <BasicDashboard />}
         {mode === "admin" && <App onLogout={logout} role={auth.role} authInfo={auth} onAuthChanged={refreshAuth} />}
-        {mode === "developer" && <DeveloperDashboard authInfo={auth} onAuthChanged={refreshAuth} />}
+        {mode === "developer" && (
+          <App
+            onLogout={logout}
+            role={auth.role}
+            authInfo={auth}
+            onAuthChanged={refreshAuth}
+            extraNav={[{ label: "System Information", page: "sysinfo", element: <DeveloperDashboard authInfo={auth} onAuthChanged={refreshAuth} /> }]}
+          />
+        )}
       </div>
       {login && <LoginDialog target={login} auth={auth} onClose={() => setLogin(null)} onSuccess={() => loggedIn(login)} />}
     </div>
